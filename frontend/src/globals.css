@@ -1,0 +1,108 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --navy-900: #0a0e1a;
+  --navy-800: #0f1629;
+  --navy-700: #161d35;
+  --navy-600: #1e2745;
+  --cyan-400: #00d4ff;
+  --cyan-500: #00b8d9;
+  --hit-red: #ff3b3b;
+  --miss-gray: #4a5568;
+  --sonar-yellow: #fbbf24;
+  --ship-steel: #64748b;
+}
+
+@layer base {
+  :root {
+    --background: 222 47% 7%;
+    --foreground: 195 100% 95%;
+    --card: 222 44% 10%;
+    --card-foreground: 195 100% 95%;
+    --popover: 222 44% 10%;
+    --popover-foreground: 195 100% 95%;
+    --primary: 195 100% 50%;
+    --primary-foreground: 222 47% 7%;
+    --secondary: 222 30% 18%;
+    --secondary-foreground: 195 100% 95%;
+    --muted: 222 30% 18%;
+    --muted-foreground: 215 20% 55%;
+    --accent: 195 100% 50%;
+    --accent-foreground: 222 47% 7%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 222 30% 22%;
+    --input: 222 30% 22%;
+    --ring: 195 100% 50%;
+    --radius: 0.75rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 22, 41, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 212, 255, 0.3);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 212, 255, 0.5);
+}
+
+/* Grid cell animations */
+@keyframes ripple {
+  0% { box-shadow: 0 0 0 0 rgba(0, 212, 255, 0.4); }
+  100% { box-shadow: 0 0 0 12px rgba(0, 212, 255, 0); }
+}
+
+@keyframes explosion {
+  0% { transform: scale(0.8); opacity: 1; }
+  50% { transform: scale(1.3); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes sonar-pulse {
+  0% { opacity: 0.6; }
+  50% { opacity: 1; }
+  100% { opacity: 0.6; }
+}
+
+.cell-ripple {
+  animation: ripple 0.6s ease-out;
+}
+
+.cell-explosion {
+  animation: explosion 0.4s ease-out;
+}
+
+.sonar-pulse {
+  animation: sonar-pulse 1.5s ease-in-out infinite;
+}
+
+/* Scanline overlay effect */
+.scanline-overlay {
+  background: repeating-linear-gradient(
+    0deg,
+    transparent,
+    transparent 2px,
+    rgba(0, 212, 255, 0.02) 2px,
+    rgba(0, 212, 255, 0.02) 4px
+  );
+  pointer-events: none;
+}

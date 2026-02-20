@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+target/
+
+# Build output
+dist/
+dist-ssr/
+
+# Environment
+.env
+.env.*
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.sw?
+
+# Rust/Soroban
+contracts/*/target/
+*.wasm
+
+# Noir/ZK artifacts (large binary files)
+circuits/*/target/
+!circuits/*/target/*.json
+frontend/public/circuits/*.json
+
+# OS
+Thumbs.db
