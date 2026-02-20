@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { pagesConfig } from './pages.config'
 import { BrowserRouter as Router, Route, Routes } from 'react-router-dom'
 import PageNotFound from './lib/PageNotFound'
+import { WalletProvider } from '@/hooks/useWallet'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -27,31 +28,33 @@ const LayoutWrapper = ({ children, currentPageName }) =>
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <Router>
-        <Routes>
-          <Route
-            path="/"
-            element={
-              <LayoutWrapper currentPageName={mainPageKey}>
-                <MainPage />
-              </LayoutWrapper>
-            }
-          />
-          {Object.entries(Pages).map(([path, Page]) => (
+      <WalletProvider>
+        <Router>
+          <Routes>
             <Route
-              key={path}
-              path={`/${path}`}
+              path="/"
               element={
-                <LayoutWrapper currentPageName={path}>
-                  <Page />
+                <LayoutWrapper currentPageName={mainPageKey}>
+                  <MainPage />
                 </LayoutWrapper>
               }
             />
-          ))}
-          <Route path="*" element={<PageNotFound />} />
-        </Routes>
-      </Router>
-      <Toaster />
+            {Object.entries(Pages).map(([path, Page]) => (
+              <Route
+                key={path}
+                path={`/${path}`}
+                element={
+                  <LayoutWrapper currentPageName={path}>
+                    <Page />
+                  </LayoutWrapper>
+                }
+              />
+            ))}
+            <Route path="*" element={<PageNotFound />} />
+          </Routes>
+        </Router>
+        <Toaster />
+      </WalletProvider>
     </QueryClientProvider>
   )
 }

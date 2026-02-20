@@ -7,6 +7,18 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      buffer: 'buffer/',
     },
+  },
+  define: {
+    // Buffer polyfill for stellar-sdk and bb.js
+    'global': 'globalThis',
+  },
+  optimizeDeps: {
+    // Pre-bundle heavy WASM-dependent packages
+    exclude: ['@aztec/bb.js'],
+  },
+  build: {
+    target: 'esnext',
   },
 })

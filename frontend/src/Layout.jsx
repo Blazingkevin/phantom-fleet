@@ -9,14 +9,75 @@ import {
   Menu,
   X,
   Wallet,
+  LogOut,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useWallet } from "@/hooks/useWallet";
 
 const navItems = [
   { name: "Lobby", icon: Anchor, page: "Lobby" },
   { name: "Battle", icon: Crosshair, page: "Battle" },
   { name: "Proof Log", icon: Shield, page: "ProofLog" },
 ];
+
+function WalletButton() {
+  const { connected, publicKey, connecting, truncatedAddress, connect, disconnect, freighterAvailable } = useWallet();
+
+  if (connected) {
+    return (
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center gap-2">
+            <div className="w-2 h-2 rounded-full bg-green-400 shadow-lg shadow-green-400/50" />
+            <span className="text-xs text-green-300 font-mono">{truncatedAddress}</span>
+          </div>
+          <button
+            onClick={disconnect}
+            className="text-slate-500 hover:text-white transition-colors"
+            title="Disconnect"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <p className="text-[9px] text-slate-600 text-center">
+          Stellar Testnet
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <Button
+        onClick={connect}
+        disabled={connecting}
+        className="w-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/20"
+        variant="outline"
+      >
+        {connecting ? (
+          <>
+            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            Connecting...
+          </>
+        ) : (
+          <>
+            <Wallet className="w-4 h-4 mr-2" />
+            Connect Wallet
+          </>
+        )}
+      </Button>
+      {!freighterAvailable && (
+        <p className="text-[9px] text-yellow-500/70 text-center mt-2">
+          <a href="https://www.freighter.app/" target="_blank" rel="noopener noreferrer" className="underline">
+            Install Freighter
+          </a>{" "}
+          to connect
+        </p>
+      )}
+    </div>
+  );
+}
 
 export default function Layout({ children, currentPageName }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -87,19 +148,9 @@ export default function Layout({ children, currentPageName }) {
           })}
         </nav>
 
-        {/* Wallet section — placeholder, will be replaced by Freighter in Phase 3 */}
+        {/* Wallet section */}
         <div className="p-4 border-t border-cyan-500/10">
-          <Button
-            className="w-full bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/20"
-            variant="outline"
-            disabled
-          >
-            <Wallet className="w-4 h-4 mr-2" />
-            Connect Wallet (Soon)
-          </Button>
-          <p className="text-[9px] text-slate-600 text-center mt-2">
-            Dev mode — wallet not required yet
-          </p>
+          <WalletButton />
         </div>
       </aside>
 
