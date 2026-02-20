@@ -27,8 +27,6 @@ contracts/*/target/
 
 # Noir/ZK artifacts (large binary files)
 circuits/*/target/
-!circuits/*/target/*.json
-frontend/public/circuits/*.json
 
 # OS
 Thumbs.db
