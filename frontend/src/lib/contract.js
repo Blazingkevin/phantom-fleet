@@ -213,6 +213,52 @@ export async function getGame(sessionId, opts = {}) {
 }
 
 /**
+ * Get the pending shot for a game session.
+ * Returns { attacker, x, y } or null if no pending shot.
+ */
+export async function getPendingShot(sessionId, opts = {}) {
+  const contractId = opts.contractId || CONTRACT_ID;
+  try {
+    const result = await callReadOnly(contractId, "get_pending_shot", [
+      toU32(sessionId),
+    ]);
+    const native = scValToNative(result);
+    return { attacker: native.attacker, x: native.x, y: native.y };
+  } catch (err) {
+    if (err.message?.includes("NoPendingShot") || err.message?.includes("#9")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Get the pending sonar request for a game session.
+ * Returns { attacker, x1, y1, x2, y2 } or null if no pending sonar.
+ */
+export async function getPendingSonar(sessionId, opts = {}) {
+  const contractId = opts.contractId || CONTRACT_ID;
+  try {
+    const result = await callReadOnly(contractId, "get_pending_sonar", [
+      toU32(sessionId),
+    ]);
+    const native = scValToNative(result);
+    return {
+      attacker: native.attacker,
+      x1: native.x1,
+      y1: native.y1,
+      x2: native.x2,
+      y2: native.y2,
+    };
+  } catch (err) {
+    if (err.message?.includes("NoPendingSonar") || err.message?.includes("#10")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/**
  * Get admin address.
  */
 export async function getAdmin(opts = {}) {

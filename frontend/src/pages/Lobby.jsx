@@ -1,9 +1,9 @@
-import React, { useState } from "react";
-import { gameStore } from "@/lib/game-store";
+import React, { useState, useEffect } from "react";
+import { useWallet } from "@/hooks/useWallet";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { createPageUrl } from "@/utils";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion } from "framer-motion";
 import {
   Anchor,
   Plus,
@@ -15,62 +15,144 @@ import {
   Zap,
   Ship,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  Wallet,
+  Copy,
+  Check,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { toast } from "sonner";
+import { CONTRACT_ID } from "@/lib/stellar";
+
+/**
+ * Lobby — Create or join a Phantom Fleet game.
+ *
+ * Flow:
+ *  1. Player 1 picks a numeric session ID, creates the game (stored locally).
+ *  2. Player 1 shares the session ID with Player 2.
+ *  3. Player 2 enters the session ID and joins.
+ *  4. Both players navigate to ShipPlacement.
+ *  5. start_game is called on-chain once both boards are committed.
+ */
+
+const LOCAL_SESSIONS_KEY = "pf_lobby_sessions";
+
+function loadLocalSessions() {
+  try {
+    return JSON.parse(localStorage.getItem(LOCAL_SESSIONS_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalSessions(sessions) {
+  localStorage.setItem(LOCAL_SESSIONS_KEY, JSON.stringify(sessions));
+}
+
+function addLocalSession(session) {
+  const sessions = loadLocalSessions();
+  const existing = sessions.findIndex((s) => s.session_id === session.session_id);
+  if (existing >= 0) {
+    sessions[existing] = { ...sessions[existing], ...session };
+  } else {
+    sessions.unshift(session);
+  }
+  saveLocalSessions(sessions);
+  return sessions;
+}
 
 export default function Lobby() {
+  const { connected, publicKey, connect, connecting } = useWallet();
   const [joinSessionId, setJoinSessionId] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [sessions, setSessions] = useState(loadLocalSessions);
   const queryClient = useQueryClient();
+  const isOnChain = !!CONTRACT_ID;
 
-  const { data: sessions = [], isLoading } = useQuery({
-    queryKey: ["gameSessions"],
-    queryFn: () => gameStore.sessions.list("-created_date", 20),
-  });
+  useEffect(() => {
+    setSessions(loadLocalSessions());
+  }, []);
+
+  const generateSessionId = () => Math.floor(Math.random() * 900000) + 100000;
 
   const createGameMutation = useMutation({
     mutationFn: async () => {
-      const sessionId = `PF-${Date.now().toString(36).toUpperCase()}`;
-      const session = gameStore.sessions.create({
+      if (!connected) throw new Error("Connect wallet first");
+      const sessionId = generateSessionId();
+      const session = {
         session_id: sessionId,
-        player1: "player1",
+        player1: publicKey,
+        player2: null,
         status: "waiting",
-        current_turn: "player1",
-        player1_committed: false,
-        player2_committed: false,
-        player1_hits: 0,
-        player2_hits: 0,
-      });
+        created_at: Date.now(),
+      };
+      addLocalSession(session);
       return session;
     },
     onSuccess: (session) => {
-      queryClient.invalidateQueries({ queryKey: ["gameSessions"] });
-      window.location.href = createPageUrl(`ShipPlacement?session=${session.session_id}&player=1`);
+      setSessions(loadLocalSessions());
+      toast.success(`Game #${session.session_id} created! Share the ID with your opponent.`);
+      window.location.href = createPageUrl(
+        `ShipPlacement?session=${session.session_id}`
+      );
+    },
+    onError: (err) => {
+      toast.error(err.message);
     },
   });
 
   const joinGame = async () => {
-    const target = joinSessionId.trim();
-    if (!target) return;
-    const existing = sessions.find(s => s.session_id === target);
-    if (existing && existing.status === "waiting") {
-      gameStore.sessions.update(existing.id, {
-        player2: "player2",
-        status: "placement",
-      });
-      window.location.href = createPageUrl(`ShipPlacement?session=${target}&player=2`);
+    if (!connected) {
+      toast.error("Connect your wallet first");
+      return;
     }
+    const target = parseInt(joinSessionId.trim());
+    if (!target || isNaN(target)) {
+      toast.error("Enter a valid numeric session ID");
+      return;
+    }
+
+    const localSession = sessions.find((s) => s.session_id === target);
+    if (localSession && localSession.player1 === publicKey) {
+      window.location.href = createPageUrl(`ShipPlacement?session=${target}`);
+      return;
+    }
+
+    const session = {
+      session_id: target,
+      player1: localSession?.player1 || "unknown",
+      player2: publicKey,
+      status: "placement",
+      created_at: localSession?.created_at || Date.now(),
+    };
+    addLocalSession(session);
+    setSessions(loadLocalSessions());
+
+    toast.success(`Joined game #${target}!`);
+    window.location.href = createPageUrl(`ShipPlacement?session=${target}`);
   };
 
-  const activeSessions = sessions.filter(s => s.status === "waiting");
-  const inProgressSessions = sessions.filter(s => s.status === "battle" || s.status === "placement");
+  const copySessionId = (id) => {
+    navigator.clipboard.writeText(String(id));
+    setCopied(id);
+    setTimeout(() => setCopied(false), 2000);
+    toast.success("Session ID copied!");
+  };
+
+  const mySessions = connected
+    ? sessions.filter((s) => s.player1 === publicKey || s.player2 === publicKey)
+    : [];
+  const waitingSessions = mySessions.filter((s) => s.status === "waiting");
+  const activeSessions = mySessions.filter(
+    (s) => s.status === "placement" || s.status === "battle" || s.status === "active"
+  );
 
   return (
     <div className="min-h-screen p-4 md:p-8">
-      {/* Hero */}
       <div className="max-w-4xl mx-auto mb-12">
+        {/* Hero */}
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -87,81 +169,139 @@ export default function Lobby() {
             </span>
           </h1>
           <p className="text-slate-400 text-base md:text-lg max-w-xl mx-auto leading-relaxed">
-            Battle opponents with cryptographic guarantees. Every shot is proven, 
+            Battle opponents with cryptographic guarantees. Every shot is proven,
             every board is hidden — powered by ZK proofs on Stellar.
           </p>
         </motion.div>
 
-        {/* Action cards */}
-        <div className="grid md:grid-cols-2 gap-4 mb-10">
-          {/* Create Game */}
+        {/* Wallet connection prompt */}
+        {!connected && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.1 }}
-            className="bg-gradient-to-br from-[#0f1629] to-[#0f1629]/80 border border-cyan-500/15 rounded-2xl p-6 hover:border-cyan-500/30 transition-all group"
+            className="bg-gradient-to-br from-[#0f1629] to-[#0f1629]/80 border border-cyan-500/20 rounded-2xl p-8 mb-10 text-center"
           >
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-xl bg-cyan-500/10 flex items-center justify-center group-hover:bg-cyan-500/20 transition-colors">
-                <Plus className="w-6 h-6 text-cyan-400" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-white">Create Game</h2>
-                <p className="text-xs text-slate-500">Start a new session and invite an opponent</p>
-              </div>
-            </div>
+            <Wallet className="w-10 h-10 text-cyan-400 mx-auto mb-4" />
+            <h2 className="text-lg font-bold text-white mb-2">Connect Your Wallet</h2>
+            <p className="text-sm text-slate-400 mb-6 max-w-md mx-auto">
+              Connect your Stellar wallet (Freighter) to create or join a game.
+              Each player needs their own wallet address.
+            </p>
             <Button
-              onClick={() => createGameMutation.mutate()}
-              disabled={createGameMutation.isPending}
-              className="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold h-11 text-sm shadow-lg shadow-cyan-500/20"
+              onClick={connect}
+              disabled={connecting}
+              className="bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold h-12 px-8 shadow-lg shadow-cyan-500/20"
             >
-              {createGameMutation.isPending ? (
+              {connecting ? (
                 <span className="flex items-center gap-2">
                   <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Creating...
+                  Connecting...
                 </span>
               ) : (
                 <span className="flex items-center gap-2">
-                  <Anchor className="w-4 h-4" />
-                  Launch New Game
+                  <Wallet className="w-4 h-4" />
+                  Connect Freighter
                 </span>
               )}
             </Button>
           </motion.div>
+        )}
 
-          {/* Join Game */}
+        {/* Connected wallet info */}
+        {connected && publicKey && (
           <motion.div
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.2 }}
-            className="bg-gradient-to-br from-[#0f1629] to-[#0f1629]/80 border border-cyan-500/15 rounded-2xl p-6 hover:border-cyan-500/30 transition-all group"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            className="bg-green-500/5 border border-green-500/15 rounded-xl p-3 mb-6 flex items-center justify-between"
           >
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-12 h-12 rounded-xl bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-500/20 transition-colors">
-                <LogIn className="w-6 h-6 text-blue-400" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold text-white">Join Game</h2>
-                <p className="text-xs text-slate-500">Enter a session ID to join an existing game</p>
-              </div>
+            <div className="flex items-center gap-2">
+              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+              <span className="text-xs text-green-300 font-medium">Connected</span>
+              <span className="text-xs text-slate-500 font-mono">
+                {publicKey.slice(0, 6)}...{publicKey.slice(-4)}
+              </span>
             </div>
-            <div className="flex gap-2">
-              <Input
-                value={joinSessionId}
-                onChange={(e) => setJoinSessionId(e.target.value)}
-                placeholder="Enter Session ID (e.g. PF-X1Y2Z3)"
-                className="flex-1 bg-[#0a0e1a] border-cyan-500/15 text-white placeholder:text-slate-600 h-11"
-              />
-              <Button
-                onClick={joinGame}
-                disabled={!joinSessionId.trim()}
-                className="bg-blue-600 hover:bg-blue-500 text-white h-11 px-6"
-              >
-                Join
-              </Button>
-            </div>
+            {!isOnChain && (
+              <Badge variant="outline" className="bg-yellow-500/10 text-yellow-400 border-yellow-500/20 text-[10px]">
+                Offline Mode
+              </Badge>
+            )}
           </motion.div>
-        </div>
+        )}
+
+        {/* Action cards */}
+        {connected && (
+          <div className="grid md:grid-cols-2 gap-4 mb-10">
+            {/* Create Game */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.1 }}
+              className="bg-gradient-to-br from-[#0f1629] to-[#0f1629]/80 border border-cyan-500/15 rounded-2xl p-6 hover:border-cyan-500/30 transition-all group"
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-12 h-12 rounded-xl bg-cyan-500/10 flex items-center justify-center group-hover:bg-cyan-500/20 transition-colors">
+                  <Plus className="w-6 h-6 text-cyan-400" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-white">Create Game</h2>
+                  <p className="text-xs text-slate-500">Start a new session and share the ID</p>
+                </div>
+              </div>
+              <Button
+                onClick={() => createGameMutation.mutate()}
+                disabled={createGameMutation.isPending}
+                className="w-full bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold h-11 text-sm shadow-lg shadow-cyan-500/20"
+              >
+                {createGameMutation.isPending ? (
+                  <span className="flex items-center gap-2">
+                    <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    Creating...
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-2">
+                    <Anchor className="w-4 h-4" />
+                    Launch New Game
+                  </span>
+                )}
+              </Button>
+            </motion.div>
+
+            {/* Join Game */}
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: 0.2 }}
+              className="bg-gradient-to-br from-[#0f1629] to-[#0f1629]/80 border border-cyan-500/15 rounded-2xl p-6 hover:border-cyan-500/30 transition-all group"
+            >
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-12 h-12 rounded-xl bg-blue-500/10 flex items-center justify-center group-hover:bg-blue-500/20 transition-colors">
+                  <LogIn className="w-6 h-6 text-blue-400" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-white">Join Game</h2>
+                  <p className="text-xs text-slate-500">Enter a session ID to join an existing game</p>
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={joinSessionId}
+                  onChange={(e) => setJoinSessionId(e.target.value)}
+                  placeholder="Enter Session ID (e.g. 123456)"
+                  className="flex-1 bg-[#0a0e1a] border-cyan-500/15 text-white placeholder:text-slate-600 h-11"
+                />
+                <Button
+                  onClick={joinGame}
+                  disabled={!joinSessionId.trim()}
+                  className="bg-blue-600 hover:bg-blue-500 text-white h-11 px-6"
+                >
+                  Join
+                </Button>
+              </div>
+            </motion.div>
+          </div>
+        )}
 
         {/* Feature cards */}
         <motion.div
@@ -173,7 +313,7 @@ export default function Lobby() {
           {[
             { icon: Shield, label: "ZK Proven", desc: "Every move verified", color: "cyan" },
             { icon: Crosshair, label: "On-Chain", desc: "Stellar Testnet", color: "blue" },
-            { icon: Zap, label: "Fast Proofs", desc: "Sub-2s generation", color: "yellow" },
+            { icon: Zap, label: "Fast Proofs", desc: "Browser-side proving", color: "yellow" },
           ].map((feat, i) => (
             <div
               key={i}
@@ -186,8 +326,8 @@ export default function Lobby() {
           ))}
         </motion.div>
 
-        {/* Active Sessions */}
-        {activeSessions.length > 0 && (
+        {/* Waiting sessions */}
+        {connected && waitingSessions.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -195,12 +335,12 @@ export default function Lobby() {
           >
             <h3 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
               <Users className="w-4 h-4 text-cyan-400" />
-              Open Sessions
+              Your Open Sessions
             </h3>
             <div className="space-y-2">
-              {activeSessions.map((session) => (
+              {waitingSessions.map((session) => (
                 <div
-                  key={session.id}
+                  key={session.session_id}
                   className="bg-[#0f1629]/60 border border-cyan-500/10 rounded-xl p-4 flex items-center justify-between group hover:border-cyan-500/25 transition-all"
                 >
                   <div className="flex items-center gap-3">
@@ -208,20 +348,33 @@ export default function Lobby() {
                       <Ship className="w-4 h-4 text-cyan-400" />
                     </div>
                     <div>
-                      <p className="text-sm font-medium text-white font-mono">{session.session_id}</p>
-                      <p className="text-[10px] text-slate-500">by {session.player1}</p>
+                      <p className="text-sm font-medium text-white font-mono">#{session.session_id}</p>
+                      <p className="text-[10px] text-slate-500">Waiting for opponent</p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <Badge variant="outline" className="bg-green-500/10 text-green-400 border-green-500/20 text-[10px]">
                       <Clock className="w-3 h-3 mr-1" />
                       Waiting
                     </Badge>
                     <Button
                       size="sm"
+                      variant="outline"
+                      className="h-8 px-2 border-cyan-500/20 text-cyan-400"
+                      onClick={() => copySessionId(session.session_id)}
+                    >
+                      {copied === session.session_id ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </Button>
+                    <Button
+                      size="sm"
                       onClick={() => {
-                        setJoinSessionId(session.session_id);
-                        joinGame();
+                        window.location.href = createPageUrl(
+                          `ShipPlacement?session=${session.session_id}`
+                        );
                       }}
                       className="bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/20"
                       variant="outline"
@@ -235,8 +388,8 @@ export default function Lobby() {
           </motion.div>
         )}
 
-        {/* In-progress games */}
-        {inProgressSessions.length > 0 && (
+        {/* Active games */}
+        {connected && activeSessions.length > 0 && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -248,10 +401,14 @@ export default function Lobby() {
               Your Active Games
             </h3>
             <div className="space-y-2">
-              {inProgressSessions.map((session) => (
+              {activeSessions.map((session) => (
                 <Link
-                  key={session.id}
-                  to={createPageUrl(`Battle?session=${session.session_id}`)}
+                  key={session.session_id}
+                  to={createPageUrl(
+                    session.status === "placement"
+                      ? `ShipPlacement?session=${session.session_id}`
+                      : `Battle?session=${session.session_id}`
+                  )}
                   className="block bg-[#0f1629]/60 border border-orange-500/10 rounded-xl p-4 hover:border-orange-500/25 transition-all"
                 >
                   <div className="flex items-center justify-between">
@@ -260,9 +417,9 @@ export default function Lobby() {
                         <Crosshair className="w-4 h-4 text-orange-400" />
                       </div>
                       <div>
-                        <p className="text-sm font-medium text-white font-mono">{session.session_id}</p>
+                        <p className="text-sm font-medium text-white font-mono">#{session.session_id}</p>
                         <p className="text-[10px] text-slate-500">
-                          {session.player1} vs {session.player2 || "..."}
+                          {session.player1 === publicKey ? "You created" : "You joined"}
                         </p>
                       </div>
                     </div>

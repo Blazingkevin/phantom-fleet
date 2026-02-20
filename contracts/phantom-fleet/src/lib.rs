@@ -733,6 +733,24 @@ impl PhantomFleetContract {
             .ok_or(Error::GameNotFound)
     }
 
+    /// Get the pending shot for a game (if any).
+    pub fn get_pending_shot(env: Env, session_id: u32) -> Result<Shot, Error> {
+        let key = DataKey::PendingShot(session_id);
+        env.storage()
+            .temporary()
+            .get(&key)
+            .ok_or(Error::NoPendingShot)
+    }
+
+    /// Get the pending sonar request for a game (if any).
+    pub fn get_pending_sonar(env: Env, session_id: u32) -> Result<SonarRequest, Error> {
+        let key = DataKey::PendingSonar(session_id);
+        env.storage()
+            .temporary()
+            .get(&key)
+            .ok_or(Error::NoPendingSonar)
+    }
+
     // ========================================================================
     // Admin Functions
     // ========================================================================
