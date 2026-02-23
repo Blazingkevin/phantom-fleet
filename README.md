@@ -2,7 +2,7 @@
 
 **ZK Battleship on Stellar — where the contract enforces honesty, not trust.**
 
-🔗 [Smart Contract on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDVJEABOXPNP5JWTKNWLAHEL5JM4KU42L67SJE5QAMXQWRUEUSPHVSNT) · 🎮 [Game Hub](https://stellar.expert/explorer/testnet/contract/CB4VZAT2U3UC6XFK3N23SKRF2NDCMP3QHJYMCHHFMZO7MRQO6DQ2EMYG)
+� [Play Live](https://phantom-fleet.vercel.app) · �🔗 [Smart Contract on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDVJEABOXPNP5JWTKNWLAHEL5JM4KU42L67SJE5QAMXQWRUEUSPHVSNT) · 🎮 [Game Hub](https://stellar.expert/explorer/testnet/contract/CB4VZAT2U3UC6XFK3N23SKRF2NDCMP3QHJYMCHHFMZO7MRQO6DQ2EMYG)
 
 ---
 
