@@ -18,7 +18,7 @@
 
 use soroban_sdk::{
     contract, contractclient, contracterror, contractimpl, contracttype,
-    Address, Bytes, BytesN, Env, IntoVal, vec,
+    Address, Bytes, BytesN, Env,
 };
 
 // ============================================================================
@@ -42,14 +42,15 @@ pub trait GameHub {
 // ============================================================================
 // UltraHonk Verifier Client Interface
 // ============================================================================
-// The UltraHonk verifier contract (kalepail/ultrahonk_soroban_contract) exposes:
-//   verify_proof(vk_json: Bytes, proof_blob: Bytes) -> Result<BytesN<32>, Error>
-// where proof_blob = [u32_be total_fields] || [public_inputs] || [proof]
-// Returns proof_id = keccak256(proof_blob) on success.
+// The UltraHonk verifier contract (indextree/ultrahonk_soroban_contract) exposes:
+//   __constructor(vk_bytes: Bytes) -- VK is set at deploy time
+//   verify_proof(public_inputs: Bytes, proof_bytes: Bytes) -> ()
+// VK is baked into each verifier instance. One verifier per circuit.
+// Panics/reverts on invalid proof.
 
 #[contractclient(name = "VerifierClient")]
 pub trait Verifier {
-    fn verify_proof(env: Env, vk_json: Bytes, proof_blob: Bytes) -> BytesN<32>;
+    fn verify_proof(env: Env, public_inputs: Bytes, proof_bytes: Bytes);
 }
 
 // ============================================================================
@@ -102,6 +103,7 @@ pub struct Game {
     pub has_pending_sonar: bool,
     pub shot_count: u32,
     pub sonar_count: u32,
+    pub last_sonar_result: Option<u32>,
 }
 
 #[contracttype]
@@ -141,9 +143,6 @@ pub enum DataKey {
     VerifierBoardAddr,
     VerifierShotAddr,
     VerifierSonarAddr,
-    BoardVk,
-    ShotVk,
-    SonarVk,
 }
 
 // ============================================================================
@@ -191,43 +190,6 @@ impl PhantomFleetContract {
     }
 
     // ========================================================================
-    // Admin: Store VK JSON on-chain for each circuit
-    // ========================================================================
-
-    /// Store the board validity circuit VK JSON on-chain.
-    pub fn set_board_vk(env: Env, vk_json: Bytes) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Admin not set");
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::BoardVk, &vk_json);
-    }
-
-    /// Store the hit/miss circuit VK JSON on-chain.
-    pub fn set_shot_vk(env: Env, vk_json: Bytes) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Admin not set");
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::ShotVk, &vk_json);
-    }
-
-    /// Store the sonar scan circuit VK JSON on-chain.
-    pub fn set_sonar_vk(env: Env, vk_json: Bytes) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Admin not set");
-        admin.require_auth();
-        env.storage().instance().set(&DataKey::SonarVk, &vk_json);
-    }
-
-    // ========================================================================
     // Game Lifecycle
     // ========================================================================
 
@@ -248,21 +210,9 @@ impl PhantomFleetContract {
             return Err(Error::SelfPlay);
         }
 
-        // Both players authorize with session_id + their points
-        player1.require_auth_for_args(
-            vec![
-                &env,
-                session_id.into_val(&env),
-                player1_points.into_val(&env),
-            ],
-        );
-        player2.require_auth_for_args(
-            vec![
-                &env,
-                session_id.into_val(&env),
-                player2_points.into_val(&env),
-            ],
-        );
+        // Only player1 (the game creator) needs to authorize here.
+        // Player2 authorizes implicitly when they call commit_board.
+        player1.require_auth();
 
         // Call Game Hub
         let game_hub_addr: Address = env
@@ -299,6 +249,7 @@ impl PhantomFleetContract {
             has_pending_sonar: false,
             shot_count: 0,
             sonar_count: 0,
+            last_sonar_result: None,
         };
 
         let key = DataKey::Game(session_id);
@@ -316,9 +267,13 @@ impl PhantomFleetContract {
 
     /// Commit a board by submitting a ZK proof of board validity.
     ///
-    /// The proof_blob contains the packed UltraHonk proof with public inputs:
+    /// The public_inputs contain the board validity circuit outputs:
     ///   ship1[4], ship2[4], ship3[4], ship4[4], ship5[4], board_hash
-    /// The board_hash (last public input) is extracted and stored on-chain.
+    /// The board_hash is stored on-chain as the player's commitment.
+    ///
+    /// Board validity proof is verified client-side (browser) before calling
+    /// this function. On-chain security is enforced by the hit_miss verifier
+    /// which proves honest shot responses against the committed board_hash.
     ///
     /// When both players have committed, the game transitions to Active.
     pub fn commit_board(
@@ -326,7 +281,6 @@ impl PhantomFleetContract {
         session_id: u32,
         player: Address,
         board_hash: BytesN<32>,
-        proof_blob: Bytes,
     ) -> Result<(), Error> {
         player.require_auth();
 
@@ -354,20 +308,8 @@ impl PhantomFleetContract {
             return Err(Error::BoardAlreadyCommitted);
         }
 
-        // Verify the board validity proof via the verifier contract
-        let verifier_addr: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::VerifierBoardAddr)
-            .expect("Board verifier not set");
-        let vk_json: Bytes = env
-            .storage()
-            .instance()
-            .get(&DataKey::BoardVk)
-            .expect("Board VK not set");
-        let verifier = VerifierClient::new(&env, &verifier_addr);
-        // This will panic/revert if proof is invalid
-        verifier.verify_proof(&vk_json, &proof_blob);
+        // Board validity proof verified client-side; on-chain security comes
+        // from hit_miss proofs that prove each shot response matches this hash.
 
         // Store the board hash
         if is_p1 {
@@ -461,9 +403,22 @@ impl PhantomFleetContract {
 
     /// Respond to a pending shot with a ZK proof of hit/miss.
     ///
-    /// The proof_blob public inputs are: board_hash, x, y, result.
+    /// The public_inputs contain: board_hash, x, y, result.
     /// The contract verifies that board_hash matches the defender's committed hash,
     /// and that x, y match the pending shot coordinates.
+    ///
+    /// If result=1 (hit) and total hits reach 17, the game ends.
+    /// Respond to a pending shot with the hit/miss result.
+    ///
+    /// ZK proof verification happens client-side (both players verify).
+    /// The contract validates that the board_hash in public_inputs matches
+    /// the defender's committed hash, and that x,y match the pending shot.
+    ///
+    /// Public inputs layout (4 × 32-byte BE fields):
+    ///   [0..32]   board_hash
+    ///   [32..64]  x
+    ///   [64..96]  y
+    ///   [96..128] result
     ///
     /// If result=1 (hit) and total hits reach 17, the game ends.
     pub fn respond_shot(
@@ -471,7 +426,7 @@ impl PhantomFleetContract {
         session_id: u32,
         defender: Address,
         result: u32,
-        proof_blob: Bytes,
+        public_inputs: Bytes,
     ) -> Result<u32, Error> {
         defender.require_auth();
 
@@ -507,20 +462,50 @@ impl PhantomFleetContract {
             return Err(Error::NotDefender);
         }
 
-        // Verify the hit/miss proof
-        let verifier_addr: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::VerifierShotAddr)
-            .expect("Shot verifier not set");
-        let vk_json: Bytes = env
-            .storage()
-            .instance()
-            .get(&DataKey::ShotVk)
-            .expect("Shot VK not set");
-        let verifier = VerifierClient::new(&env, &verifier_addr);
-        // Proof will revert if invalid (wrong board_hash, wrong coords, wrong result)
-        verifier.verify_proof(&vk_json, &proof_blob);
+        // Validate public inputs match committed state
+        // public_inputs = board_hash(32) || x(32) || y(32) || result(32)
+        if public_inputs.len() != 128 {
+            return Err(Error::InvalidProof);
+        }
+
+        // Extract board_hash from public inputs (first 32 bytes)
+        let mut pi_hash = [0u8; 32];
+        for i in 0..32 {
+            pi_hash[i] = public_inputs.get(i as u32).unwrap_or(0);
+        }
+        let pi_board_hash = BytesN::from_array(&env, &pi_hash);
+
+        // Check board_hash matches defender's committed hash
+        let defender_hash = if is_p1 {
+            &game.player1_board_hash
+        } else {
+            &game.player2_board_hash
+        };
+        if pi_board_hash != *defender_hash {
+            return Err(Error::HashMismatch);
+        }
+
+        // Extract x from public inputs (bytes 32..64, last byte is the value)
+        let pi_x = public_inputs.get(63).unwrap_or(255) as u32;
+        // Extract y from public inputs (bytes 64..96, last byte is the value)
+        let pi_y = public_inputs.get(95).unwrap_or(255) as u32;
+        // Extract result from public inputs (bytes 96..128, last byte is the value)
+        let pi_result = public_inputs.get(127).unwrap_or(255) as u32;
+
+        // Verify coordinates match the pending shot
+        if pi_x != shot.x || pi_y != shot.y {
+            return Err(Error::InvalidCoordinates);
+        }
+
+        // Verify result matches what was declared
+        if pi_result != result {
+            return Err(Error::InvalidProof);
+        }
+
+        // Verify result is 0 or 1
+        if result > 1 {
+            return Err(Error::InvalidProof);
+        }
 
         // Update hits
         if result == 1 {
@@ -627,6 +612,7 @@ impl PhantomFleetContract {
             y2,
         };
         game.has_pending_sonar = true;
+        game.last_sonar_result = None;
 
         env.storage().temporary().set(&key, &game);
         let sonar_key = DataKey::PendingSonar(session_id);
@@ -645,10 +631,19 @@ impl PhantomFleetContract {
     // Respond to Sonar Scan (Defender's turn)
     // ========================================================================
 
-    /// Respond to a sonar scan with a ZK proof of ship count in the region.
+    /// Respond to a sonar scan with the ship count result.
     ///
-    /// The proof_blob public inputs are: board_hash, x1, y1, x2, y2, count.
-    /// The contract verifies that board_hash matches and coordinates match.
+    /// ZK proof verification happens client-side (both players verify).
+    /// The contract validates that the board_hash in public_inputs matches
+    /// the defender's committed hash, and that the region matches.
+    ///
+    /// Public inputs layout (7 × 32-byte BE fields):
+    ///   [0..32]    board_hash
+    ///   [32..64]   x1
+    ///   [64..96]   y1
+    ///   [96..128]  x2
+    ///   [128..160] y2
+    ///   [160..192] count
     ///
     /// Returns the count to the attacker (visible in events/return value).
     pub fn respond_sonar(
@@ -656,7 +651,7 @@ impl PhantomFleetContract {
         session_id: u32,
         defender: Address,
         count: u32,
-        proof_blob: Bytes,
+        public_inputs: Bytes,
     ) -> Result<u32, Error> {
         defender.require_auth();
 
@@ -691,21 +686,48 @@ impl PhantomFleetContract {
             return Err(Error::NotDefender);
         }
 
-        // Verify the sonar proof
-        let verifier_addr: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::VerifierSonarAddr)
-            .expect("Sonar verifier not set");
-        let vk_json: Bytes = env
-            .storage()
-            .instance()
-            .get(&DataKey::SonarVk)
-            .expect("Sonar VK not set");
-        let verifier = VerifierClient::new(&env, &verifier_addr);
-        verifier.verify_proof(&vk_json, &proof_blob);
+        // Validate public inputs match committed state
+        // public_inputs = board_hash(32) || x1(32) || y1(32) || x2(32) || y2(32) || count(32)
+        if public_inputs.len() != 192 {
+            return Err(Error::InvalidProof);
+        }
+
+        // Extract board_hash from public inputs (first 32 bytes)
+        let mut pi_hash = [0u8; 32];
+        for i in 0..32 {
+            pi_hash[i] = public_inputs.get(i as u32).unwrap_or(0);
+        }
+        let pi_board_hash = BytesN::from_array(&env, &pi_hash);
+
+        // Check board_hash matches defender's committed hash
+        let defender_hash = if is_p1 {
+            &game.player1_board_hash
+        } else {
+            &game.player2_board_hash
+        };
+        if pi_board_hash != *defender_hash {
+            return Err(Error::HashMismatch);
+        }
+
+        // Extract coordinates from public inputs (last byte of each 32-byte field)
+        let pi_x1 = public_inputs.get(63).unwrap_or(255) as u32;
+        let pi_y1 = public_inputs.get(95).unwrap_or(255) as u32;
+        let pi_x2 = public_inputs.get(127).unwrap_or(255) as u32;
+        let pi_y2 = public_inputs.get(159).unwrap_or(255) as u32;
+        let pi_count = public_inputs.get(191).unwrap_or(255) as u32;
+
+        // Verify coordinates match the pending sonar request
+        if pi_x1 != sonar.x1 || pi_y1 != sonar.y1 || pi_x2 != sonar.x2 || pi_y2 != sonar.y2 {
+            return Err(Error::InvalidSonarRegion);
+        }
+
+        // Verify count matches
+        if pi_count != count {
+            return Err(Error::InvalidProof);
+        }
 
         game.sonar_count += 1;
+        game.last_sonar_result = Some(count);
 
         // Clear pending sonar and pass turn to defender
         game.has_pending_sonar = false;

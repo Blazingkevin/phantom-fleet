@@ -44,23 +44,8 @@ pub struct MockVerifier;
 
 #[contractimpl]
 impl MockVerifier {
-    pub fn verify_proof(env: Env, _vk_json: Bytes, proof_blob: Bytes) -> BytesN<32> {
-        // Return keccak256 of proof_blob as proof_id (mimics real verifier)
-        env.crypto().keccak256(&proof_blob).into()
-    }
-}
-
-// ============================================================================
-// Mock Verifier -- always fails (for testing invalid proofs)
-// ============================================================================
-
-#[contract]
-pub struct MockVerifierFail;
-
-#[contractimpl]
-impl MockVerifierFail {
-    pub fn verify_proof(_env: Env, _vk_json: Bytes, _proof_blob: Bytes) -> BytesN<32> {
-        panic!("Invalid proof");
+    pub fn verify_proof(_env: Env, _public_inputs: Bytes, _proof_bytes: Bytes) {
+        // Mock: always succeeds (does nothing)
     }
 }
 
@@ -106,12 +91,6 @@ fn setup() -> TestEnvSetup {
 
     let client = PhantomFleetContractClient::new(&env, &contract_id);
 
-    // Set dummy VKs (mock verifier ignores them)
-    let dummy_vk = Bytes::from_slice(&env, b"dummy_vk");
-    client.set_board_vk(&dummy_vk);
-    client.set_shot_vk(&dummy_vk);
-    client.set_sonar_vk(&dummy_vk);
-
     TestEnvSetup {
         env,
         admin,
@@ -122,51 +101,32 @@ fn setup() -> TestEnvSetup {
     }
 }
 
-fn setup_with_fail_verifier() -> TestEnvSetup {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin = Address::generate(&env);
-    let player1 = Address::generate(&env);
-    let player2 = Address::generate(&env);
-
-    let game_hub_id = env.register(MockGameHub, ());
-    // Use failing verifier for all circuits
-    let verifier_board_id = env.register(MockVerifierFail, ());
-    let verifier_shot_id = env.register(MockVerifierFail, ());
-    let verifier_sonar_id = env.register(MockVerifierFail, ());
-
-    let contract_id = env.register(
-        PhantomFleetContract,
-        (
-            &admin,
-            &game_hub_id,
-            &verifier_board_id,
-            &verifier_shot_id,
-            &verifier_sonar_id,
-        ),
-    );
-
-    let client = PhantomFleetContractClient::new(&env, &contract_id);
-
-    let dummy_vk = Bytes::from_slice(&env, b"dummy_vk");
-    client.set_board_vk(&dummy_vk);
-    client.set_shot_vk(&dummy_vk);
-    client.set_sonar_vk(&dummy_vk);
-
-    TestEnvSetup {
-        env,
-        admin,
-        player1,
-        player2,
-        contract_id,
-        client,
-    }
+/// Helper: build respond_shot public inputs: board_hash(32) || x(32) || y(32) || result(32)
+fn shot_public_inputs(env: &Env, board_hash: &BytesN<32>, x: u32, y: u32, result: u32) -> Bytes {
+    let mut buf = [0u8; 128];
+    // board_hash (first 32 bytes)
+    let hash_bytes: [u8; 32] = board_hash.to_array();
+    buf[..32].copy_from_slice(&hash_bytes);
+    // x (32 bytes, big-endian, last byte is value)
+    buf[63] = x as u8;
+    // y (32 bytes, big-endian, last byte is value)
+    buf[95] = y as u8;
+    // result (32 bytes, big-endian, last byte is value)
+    buf[127] = result as u8;
+    Bytes::from_slice(env, &buf)
 }
 
-/// Helper: dummy proof blob
-fn dummy_proof(env: &Env) -> Bytes {
-    Bytes::from_slice(env, &[0u8; 64])
+/// Helper: build respond_sonar public inputs: board_hash(32) || x1(32) || y1(32) || x2(32) || y2(32) || count(32)
+fn sonar_public_inputs(env: &Env, board_hash: &BytesN<32>, x1: u32, y1: u32, x2: u32, y2: u32, count: u32) -> Bytes {
+    let mut buf = [0u8; 192];
+    let hash_bytes: [u8; 32] = board_hash.to_array();
+    buf[..32].copy_from_slice(&hash_bytes);
+    buf[63] = x1 as u8;
+    buf[95] = y1 as u8;
+    buf[127] = x2 as u8;
+    buf[159] = y2 as u8;
+    buf[191] = count as u8;
+    Bytes::from_slice(env, &buf)
 }
 
 /// Helper: dummy board hash
@@ -197,13 +157,11 @@ fn start_and_commit(setup: &TestEnvSetup) {
         &1u32,
         &setup.player1,
         &dummy_hash(env),
-        &dummy_proof(env),
     );
     client.commit_board(
         &1u32,
         &setup.player2,
         &dummy_hash2(env),
-        &dummy_proof(env),
     );
 }
 
@@ -275,7 +233,6 @@ fn test_commit_boards() {
         &1u32,
         &s.player1,
         &dummy_hash(env),
-        &dummy_proof(env),
     );
     let game = s.client.get_game(&1u32);
     assert_eq!(game.player1_committed, true);
@@ -287,7 +244,6 @@ fn test_commit_boards() {
         &1u32,
         &s.player2,
         &dummy_hash2(env),
-        &dummy_proof(env),
     );
     let game = s.client.get_game(&1u32);
     assert_eq!(game.player2_committed, true);
@@ -312,39 +268,16 @@ fn test_double_commit_rejected() {
         &1u32,
         &s.player1,
         &dummy_hash(env),
-        &dummy_proof(env),
     );
     // Try to commit again
     s.client.commit_board(
         &1u32,
         &s.player1,
         &dummy_hash(env),
-        &dummy_proof(env),
     );
 }
 
-#[test]
-#[should_panic] // Mock verifier fail panics
-fn test_invalid_board_proof_rejected() {
-    let s = setup_with_fail_verifier();
-    let env = &s.env;
-
-    s.client.start_game(
-        &1u32,
-        &s.player1,
-        &s.player2,
-        &100_i128,
-        &100_i128,
-    );
-
-    // This should fail because the mock verifier rejects all proofs
-    s.client.commit_board(
-        &1u32,
-        &s.player1,
-        &dummy_hash(env),
-        &dummy_proof(env),
-    );
-}
+// Board proof verification is now client-side; no on-chain rejection test needed.
 
 // ============================================================================
 // Tests: Fire Shot
@@ -406,12 +339,12 @@ fn test_respond_shot_miss() {
 
     s.client.fire_shot(&1u32, &s.player1, &3, &4);
 
-    // Player2 responds with miss
+    // Player2 responds with miss (defender is p2, hash is dummy_hash2)
     let result = s.client.respond_shot(
         &1u32,
         &s.player2,
         &0u32,
-        &dummy_proof(env),
+        &shot_public_inputs(env, &dummy_hash2(env), 3, 4, 0),
     );
     assert_eq!(result, 0);
 
@@ -429,12 +362,12 @@ fn test_respond_shot_hit() {
 
     s.client.fire_shot(&1u32, &s.player1, &0, &0);
 
-    // Player2 responds with hit
+    // Player2 responds with hit (defender is p2, hash is dummy_hash2)
     let result = s.client.respond_shot(
         &1u32,
         &s.player2,
         &1u32,
-        &dummy_proof(env),
+        &shot_public_inputs(env, &dummy_hash2(env), 0, 0, 1),
     );
     assert_eq!(result, 1);
 
@@ -457,7 +390,7 @@ fn test_attacker_cannot_respond_own_shot() {
         &1u32,
         &s.player1,
         &0u32,
-        &dummy_proof(env),
+        &shot_public_inputs(env, &dummy_hash(env), 0, 0, 0),
     );
 }
 
@@ -477,18 +410,19 @@ fn test_sonar_scan_flow() {
     let game = s.client.get_game(&1u32);
     assert!(game.has_pending_sonar);
 
-    // Player2 responds with count=5
+    // Player2 responds with count=5 (defender is p2, hash is dummy_hash2)
     let count = s.client.respond_sonar(
         &1u32,
         &s.player2,
         &5u32,
-        &dummy_proof(env),
+        &sonar_public_inputs(env, &dummy_hash2(env), 0, 0, 3, 3, 5),
     );
     assert_eq!(count, 5);
 
     let game = s.client.get_game(&1u32);
     assert!(!game.has_pending_sonar);
     assert_eq!(game.sonar_count, 1);
+    assert_eq!(game.last_sonar_result, Some(5));
     assert_eq!(game.current_turn, s.player2);
 }
 
@@ -534,11 +468,12 @@ fn test_win_condition_17_hits() {
 
         if i < 16 {
             // Not the last hit -- respond and continue
+            // Defender is player2, so use dummy_hash2
             s.client.respond_shot(
                 &1u32,
                 &s.player2,
                 &1u32,
-                &dummy_proof(env),
+                &shot_public_inputs(env, &dummy_hash2(env), x, y, 1),
             );
 
             // Turn is now player2's -- fire back (miss against p1)
@@ -546,12 +481,12 @@ fn test_win_condition_17_hits() {
             let p2_y = (i + 1) / 8;
             s.client.fire_shot(&1u32, &s.player2, &p2_x, &p2_y);
 
-            // Player1 responds miss
+            // Player1 responds miss -- defender is player1, so use dummy_hash
             s.client.respond_shot(
                 &1u32,
                 &s.player1,
                 &0u32,
-                &dummy_proof(env),
+                &shot_public_inputs(env, &dummy_hash(env), p2_x, p2_y, 0),
             );
             // Turn back to player1
         } else {
@@ -560,7 +495,7 @@ fn test_win_condition_17_hits() {
                 &1u32,
                 &s.player2,
                 &1u32,
-                &dummy_proof(env),
+                &shot_public_inputs(env, &dummy_hash2(env), x, y, 1),
             );
         }
     }
@@ -583,25 +518,28 @@ fn test_full_game_flow_with_sonar() {
 
     // Turn 1: Player1 uses sonar scan
     s.client.request_sonar(&1u32, &s.player1, &0, &0, &3, &3);
-    s.client.respond_sonar(&1u32, &s.player2, &3u32, &dummy_proof(env));
+    // Defender is player2, use dummy_hash2
+    s.client.respond_sonar(&1u32, &s.player2, &3u32, &sonar_public_inputs(env, &dummy_hash2(env), 0, 0, 3, 3, 3));
 
     // Turn 2: Player2 fires a shot
     s.client.fire_shot(&1u32, &s.player2, &0, &0);
+    // Defender is player1, use dummy_hash
     let result = s.client.respond_shot(
         &1u32,
         &s.player1,
         &0u32,
-        &dummy_proof(env),
+        &shot_public_inputs(env, &dummy_hash(env), 0, 0, 0),
     );
     assert_eq!(result, 0); // miss
 
     // Turn 3: Player1 fires a shot
     s.client.fire_shot(&1u32, &s.player1, &2, &2);
+    // Defender is player2, use dummy_hash2
     let result = s.client.respond_shot(
         &1u32,
         &s.player2,
         &1u32,
-        &dummy_proof(env),
+        &shot_public_inputs(env, &dummy_hash2(env), 2, 2, 1),
     );
     assert_eq!(result, 1); // hit
 

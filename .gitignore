@@ -30,3 +30,5 @@ circuits/*/target/
 
 # OS
 Thumbs.db
+
+docs/

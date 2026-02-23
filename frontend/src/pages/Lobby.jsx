@@ -8,6 +8,7 @@ import {
   Anchor,
   Plus,
   LogIn,
+  LogOut,
   Users,
   Shield,
   Crosshair,
@@ -64,7 +65,7 @@ function addLocalSession(session) {
 }
 
 export default function Lobby() {
-  const { connected, publicKey, connect, connecting } = useWallet();
+  const { connected, publicKey, connect, disconnect, connecting } = useWallet();
   const [joinSessionId, setJoinSessionId] = useState("");
   const [copied, setCopied] = useState(false);
   const [sessions, setSessions] = useState(loadLocalSessions);
@@ -185,7 +186,7 @@ export default function Lobby() {
             <Wallet className="w-10 h-10 text-cyan-400 mx-auto mb-4" />
             <h2 className="text-lg font-bold text-white mb-2">Connect Your Wallet</h2>
             <p className="text-sm text-slate-400 mb-6 max-w-md mx-auto">
-              Connect your Stellar wallet (Freighter) to create or join a game.
+              Connect your Stellar wallet to create or join a game.
               Each player needs their own wallet address.
             </p>
             <Button
@@ -201,7 +202,7 @@ export default function Lobby() {
               ) : (
                 <span className="flex items-center gap-2">
                   <Wallet className="w-4 h-4" />
-                  Connect Freighter
+                  Connect Wallet
                 </span>
               )}
             </Button>
@@ -222,11 +223,22 @@ export default function Lobby() {
                 {publicKey.slice(0, 6)}...{publicKey.slice(-4)}
               </span>
             </div>
-            {!isOnChain && (
-              <Badge variant="outline" className="bg-yellow-500/10 text-yellow-400 border-yellow-500/20 text-[10px]">
-                Offline Mode
-              </Badge>
-            )}
+            <div className="flex items-center gap-2">
+              {!isOnChain && (
+                <Badge variant="outline" className="bg-yellow-500/10 text-yellow-400 border-yellow-500/20 text-[10px]">
+                  Offline Mode
+                </Badge>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-slate-500 hover:text-red-400 hover:bg-red-500/10 text-[10px]"
+                onClick={disconnect}
+              >
+                <LogOut className="w-3 h-3 mr-1" />
+                Disconnect
+              </Button>
+            </div>
           </motion.div>
         )}
 

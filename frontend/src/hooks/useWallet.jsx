@@ -1,15 +1,15 @@
 /**
- * useWallet.js — React hook for Stellar Freighter wallet connection.
+ * useWallet.js — React hook for Stellar wallet connection.
  *
+ * Uses Stellar Wallets Kit for multi-wallet support.
  * Provides: connected, publicKey, connecting, error, connect(), disconnect()
- * Auto-detects Freighter on mount.
  */
 
 import { useState, useEffect, useCallback, createContext, useContext } from "react";
 import {
-  isFreighterAvailable,
   connectWallet,
   getWalletAddress,
+  disconnectWallet,
   truncateAddress,
 } from "@/lib/stellar";
 
@@ -47,23 +47,19 @@ function useWalletInternal() {
   const [publicKey, setPublicKey] = useState(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState(null);
-  const [freighterAvailable, setFreighterAvailable] = useState(false);
 
-  // Check Freighter availability and auto-reconnect on mount
+  // Try to auto-reconnect on mount (if wallet was previously connected)
   useEffect(() => {
     let cancelled = false;
 
     async function check() {
-      const available = await isFreighterAvailable();
-      if (cancelled) return;
-      setFreighterAvailable(available);
-
-      if (available) {
-        // Try to get existing connection
+      try {
         const addr = await getWalletAddress();
         if (addr && !cancelled) {
           setPublicKey(addr);
         }
+      } catch {
+        // No wallet connected yet — that's fine
       }
     }
 
@@ -75,11 +71,6 @@ function useWalletInternal() {
     setConnecting(true);
     setError(null);
     try {
-      if (!freighterAvailable) {
-        throw new Error(
-          "Freighter wallet not detected. Install it from freighter.app"
-        );
-      }
       const { publicKey: addr } = await connectWallet();
       setPublicKey(addr);
       return addr;
@@ -89,9 +80,10 @@ function useWalletInternal() {
     } finally {
       setConnecting(false);
     }
-  }, [freighterAvailable]);
+  }, []);
 
-  const disconnect = useCallback(() => {
+  const disconnect = useCallback(async () => {
+    await disconnectWallet();
     setPublicKey(null);
     setError(null);
   }, []);
@@ -101,7 +93,6 @@ function useWalletInternal() {
     connected: !!publicKey,
     connecting,
     error,
-    freighterAvailable,
     truncatedAddress: publicKey ? truncateAddress(publicKey) : null,
     connect,
     disconnect,

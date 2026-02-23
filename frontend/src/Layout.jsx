@@ -22,7 +22,7 @@ const navItems = [
 ];
 
 function WalletButton() {
-  const { connected, publicKey, connecting, truncatedAddress, connect, disconnect, freighterAvailable } = useWallet();
+  const { connected, publicKey, connecting, truncatedAddress, connect, disconnect } = useWallet();
 
   if (connected) {
     return (
@@ -67,14 +67,6 @@ function WalletButton() {
           </>
         )}
       </Button>
-      {!freighterAvailable && (
-        <p className="text-[9px] text-yellow-500/70 text-center mt-2">
-          <a href="https://www.freighter.app/" target="_blank" rel="noopener noreferrer" className="underline">
-            Install Freighter
-          </a>{" "}
-          to connect
-        </p>
-      )}
     </div>
   );
 }

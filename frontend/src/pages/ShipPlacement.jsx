@@ -5,6 +5,7 @@ import { createPageUrl } from "@/utils";
 import { motion } from "framer-motion";
 import { Shield, RotateCw, Anchor, AlertCircle, Info, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import BattleGrid from "@/components/game/BattleGrid";
 import ShipPalette, { SHIPS } from "@/components/game/ShipPalette";
@@ -32,8 +33,11 @@ import {
 export default function ShipPlacement() {
   const params = new URLSearchParams(window.location.search);
   const sessionId = params.get("session");
+  const opponentFromUrl = params.get("opponent");
 
   const { connected, publicKey } = useWallet();
+
+  const [opponentAddress, setOpponentAddress] = useState(opponentFromUrl || "");
   const {
     commitBoard: commitBoardAction,
     proofStatus,
@@ -42,7 +46,7 @@ export default function ShipPlacement() {
     myBoardCommitted,
     opponentBoardCommitted,
     isOnChain,
-  } = useGame(sessionId);
+  } = useGame(sessionId, { opponentAddress: opponentAddress || undefined });
 
   const [board, setBoard] = useState(createEmptyBoard());
   const [placedShips, setPlacedShips] = useState([]);
@@ -311,31 +315,63 @@ export default function ShipPlacement() {
 
             {/* Action buttons */}
             {!committed && (
-              <div className="flex gap-3 mt-4">
-                <Button
-                  onClick={handleCommitBoard}
-                  disabled={placedShips.length < 5 || !connected}
-                  className="flex-1 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold h-12 shadow-lg shadow-cyan-500/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                >
-                  <Shield className="w-4 h-4 mr-2" />
-                  Commit Board (ZK Proof)
-                </Button>
-                <Button
-                  onClick={handleReset}
-                  variant="outline"
-                  className="border-slate-600 text-slate-400 hover:text-white h-12"
-                >
-                  Reset
-                </Button>
+              <div className="space-y-3 mt-4">
+                {/* Opponent address — needed to create the on-chain game */}
+                {isOnChain && !gameState && !opponentFromUrl && (
+                  <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-3">
+                    <label className="text-[10px] uppercase tracking-wider text-amber-400 font-medium mb-1.5 block">
+                      ⚠ Opponent Stellar Address (Required)
+                    </label>
+                    <Input
+                      value={opponentAddress}
+                      onChange={(e) => setOpponentAddress(e.target.value.trim())}
+                      placeholder="G... (your opponent's Stellar address)"
+                      className="bg-[#0a0e1a] border-amber-500/20 text-white placeholder:text-slate-600 font-mono text-xs h-10"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Paste your opponent's Stellar address before committing. This creates the game on-chain for both of you.
+                    </p>
+                  </div>
+                )}
+                <div className="flex gap-3">
+                  <Button
+                    onClick={handleCommitBoard}
+                    disabled={
+                      placedShips.length < 5 ||
+                      !connected ||
+                      (isOnChain && !gameState && !opponentFromUrl && !opponentAddress)
+                    }
+                    className="flex-1 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold h-12 shadow-lg shadow-cyan-500/20 disabled:opacity-30 disabled:cursor-not-allowed"
+                  >
+                    <Shield className="w-4 h-4 mr-2" />
+                    Commit Board (ZK Proof)
+                  </Button>
+                  <Button
+                    onClick={handleReset}
+                    variant="outline"
+                    className="border-slate-600 text-slate-400 hover:text-white h-12"
+                  >
+                    Reset
+                  </Button>
+                </div>
               </div>
             )}
 
             {committed && !opponentBoardCommitted && (
               <div className="mt-4 text-center">
                 <p className="text-xs text-slate-500">
-                  Share session ID <span className="text-cyan-400 font-mono">#{sessionId}</span> with
-                  your opponent so they can join and commit their board.
+                  Share this link with your opponent:
                 </p>
+                <p className="text-xs text-cyan-400 font-mono mt-1 break-all select-all cursor-pointer"
+                   onClick={() => {
+                     const link = `${window.location.origin}${window.location.pathname}?session=${sessionId}&opponent=${publicKey}`;
+                     navigator.clipboard.writeText(link);
+                     toast.success("Link copied!");
+                   }}
+                >
+                  {`${window.location.origin}${window.location.pathname}?session=${sessionId}&opponent=${publicKey}`}
+                </p>
+                <p className="text-[10px] text-slate-600 mt-1">Click to copy</p>
               </div>
             )}
           </div>

@@ -3,24 +3,7 @@ import { motion } from "framer-motion";
 import { Radar, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export default function SonarOverlay({ isActive, onScan, onCancel, sonarResult }) {
-  const [startCell, setStartCell] = useState(null);
-  const [endCell, setEndCell] = useState(null);
-
-  const handleCellSelect = (x, y) => {
-    if (!startCell) {
-      setStartCell({ x, y });
-      setEndCell({ x, y });
-    } else if (!endCell || (startCell.x === endCell.x && startCell.y === endCell.y)) {
-      // Clamp to max 3x3
-      const x1 = Math.min(startCell.x, x);
-      const y1 = Math.min(startCell.y, y);
-      const x2 = Math.min(x1 + 2, Math.max(startCell.x, x));
-      const y2 = Math.min(y1 + 2, Math.max(startCell.y, y));
-      setEndCell({ x: x2, y: y2 });
-      setStartCell({ x: x1, y: y1 });
-    }
-  };
+export default function SonarOverlay({ isActive, onScan, onCancel, sonarResult, startCell, endCell, onClearSelection }) {
 
   const getRegion = () => {
     if (!startCell || !endCell) return null;
@@ -36,14 +19,12 @@ export default function SonarOverlay({ isActive, onScan, onCancel, sonarResult }
     const region = getRegion();
     if (region) {
       onScan(region);
-      setStartCell(null);
-      setEndCell(null);
+      onClearSelection?.();
     }
   };
 
   const handleCancel = () => {
-    setStartCell(null);
-    setEndCell(null);
+    onClearSelection?.();
     onCancel();
   };
 

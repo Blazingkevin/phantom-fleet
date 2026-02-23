@@ -40,12 +40,17 @@ const backendCache = {};
 
 /**
  * Get or create an UltraHonkBackend for a circuit.
- * Uses keccak hashing to match the Stellar UltraHonk verifier.
+ * The wasmPath tells bb.js where to fetch its barretenberg WASM from,
+ * avoiding broken dynamic-import resolution in Vite's dev server.
+ * The keccak flag is passed at proof-generation time, not construction.
  */
 async function getBackend(name) {
   if (backendCache[name]) return backendCache[name];
   const artifact = await loadCircuit(name);
-  const backend = new UltraHonkBackend(artifact.bytecode, { keccak: true });
+  const backend = new UltraHonkBackend(artifact.bytecode, {
+    threads: Math.min(navigator.hardwareConcurrency ?? 2, 8),
+    wasmPath: "/barretenberg.wasm.gz",
+  });
   backendCache[name] = backend;
   return backend;
 }
@@ -116,10 +121,17 @@ export async function computeBoardHash(flatBoard, salt) {
 /**
  * Generate a ZK proof that a board is a valid Battleship configuration.
  *
+ * The simplified circuit proves:
+ *  1. Each cell is 0 or 1
+ *  2. Exactly 17 ship cells
+ *  3. board_hash = Poseidon2(board || salt)
+ *
+ * Ship placement rules are validated client-side before proof generation.
+ *
  * @param {number[]} flatBoard  64-element array of 0/1
  * @param {string|bigint} salt  Commitment salt
  * @param {string} boardHash  Board hash (hex, from computeBoardHash)
- * @param {Array<[number,number,number,number]>} ships  5 ships as [row, col, isHorizontal, length]
+ * @param {Array<[number,number,number,number]>} [ships]  Unused (kept for API compat)
  * @param {Function} [onProgress]  Progress callback (0-100)
  * @returns {Promise<{ proof: Uint8Array, boardHash: string }>}
  */
@@ -143,11 +155,6 @@ export async function generateBoardValidityProof(
   const input = {
     board: flatBoard.map((v) => v.toString()),
     salt: saltStr,
-    ship1: ships[0].map(String),
-    ship2: ships[1].map(String),
-    ship3: ships[2].map(String),
-    ship4: ships[3].map(String),
-    ship5: ships[4].map(String),
     board_hash: boardHashStr,
   };
 
@@ -157,13 +164,14 @@ export async function generateBoardValidityProof(
   const { witness } = await noir.execute(input);
   onProgress?.(50);
 
-  // Generate proof
-  const proof = await backend.generateProof(witness);
+  // Generate proof (keccak oracle hash to match Stellar verifier)
+  const proofResult = await backend.generateProof(witness, { keccak: true });
   onProgress?.(90);
 
   onProgress?.(100);
   return {
-    proof: proof.proof,
+    proof: proofResult.proof,
+    publicInputs: serializePublicInputs(proofResult.publicInputs),
     boardHash: boardHashStr,
   };
 }
@@ -214,12 +222,13 @@ export async function generateHitMissProof(
   const { witness } = await noir.execute(input);
   onProgress?.(50);
 
-  const proof = await backend.generateProof(witness);
+  const proofResult = await backend.generateProof(witness, { keccak: true });
   onProgress?.(90);
 
   onProgress?.(100);
   return {
-    proof: proof.proof,
+    proof: proofResult.proof,
+    publicInputs: serializePublicInputs(proofResult.publicInputs),
     result,
   };
 }
@@ -276,37 +285,46 @@ export async function generateSonarProof(
   const { witness } = await noir.execute(input);
   onProgress?.(50);
 
-  const proof = await backend.generateProof(witness);
+  const proofResult = await backend.generateProof(witness, { keccak: true });
   onProgress?.(90);
 
   onProgress?.(100);
   return {
-    proof: proof.proof,
+    proof: proofResult.proof,
+    publicInputs: serializePublicInputs(proofResult.publicInputs),
     count,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Proof Blob Packing (for UltraHonk Soroban verifier)
+// Public Inputs Serialization
 // ---------------------------------------------------------------------------
 
 /**
- * The Stellar UltraHonk verifier expects proof_blob in this format:
- *   [u32_be total_fields] || [public_inputs as 32-byte BE fields] || [proof bytes]
+ * Serialize public inputs from bb.js format (array of hex strings)
+ * into a flat Uint8Array of concatenated 32-byte big-endian field elements.
  *
- * The bb.js UltraHonkBackend.generateProof() already returns the proof in the
- * correct wire format for the verifier. The proof.proof property contains the
- * serialized proof bytes that include public inputs.
+ * The Soroban UltraHonk verifier expects public_inputs as raw bytes where
+ * each field element occupies exactly 32 bytes in big-endian order.
  *
- * If the verifier requires a separate VK+proof call, the proof bytes from
- * bb.js can be passed directly.
+ * @param {string[]} publicInputs  Array of hex strings from bb.js proof.publicInputs
+ * @returns {Uint8Array}  Concatenated 32-byte BE field elements
  */
-export function packProofBlob(proofBytes) {
-  // bb.js UltraHonk proof is already in the wire format expected by the
-  // Soroban verifier contract. Return as-is.
-  return proofBytes instanceof Uint8Array
-    ? proofBytes
-    : new Uint8Array(proofBytes);
+export function serializePublicInputs(publicInputs) {
+  if (!publicInputs || publicInputs.length === 0) {
+    return new Uint8Array(0);
+  }
+  const buf = new Uint8Array(publicInputs.length * 32);
+  for (let i = 0; i < publicInputs.length; i++) {
+    const hex = publicInputs[i].startsWith("0x")
+      ? publicInputs[i].slice(2)
+      : publicInputs[i];
+    const padded = hex.padStart(64, "0");
+    for (let j = 0; j < 32; j++) {
+      buf[i * 32 + j] = parseInt(padded.slice(j * 2, j * 2 + 2), 16);
+    }
+  }
+  return buf;
 }
 
 // ---------------------------------------------------------------------------

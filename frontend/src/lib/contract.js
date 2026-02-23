@@ -74,14 +74,12 @@ export async function startGame(
  * @param {number} sessionId  Game session ID
  * @param {string} player  Player address
  * @param {Uint8Array} boardHash  32-byte board hash
- * @param {Uint8Array} proofBlob  Packed UltraHonk proof blob
  */
 export async function commitBoard(
   publicKey,
   sessionId,
   player,
   boardHash,
-  proofBlob,
   opts = {}
 ) {
   const contractId = opts.contractId || CONTRACT_ID;
@@ -89,7 +87,6 @@ export async function commitBoard(
     toU32(sessionId),
     toAddress(player),
     toBytesN32(boardHash),
-    toBytes(proofBlob),
   ]);
   return signAndSubmit(publicKey, op, opts);
 }
@@ -119,14 +116,14 @@ export async function fireShot(
  * Respond to a pending shot with a ZK proof of hit/miss.
  *
  * @param {number} result  1=hit, 0=miss
- * @param {Uint8Array} proofBlob  Packed UltraHonk proof blob
+ * @param {Uint8Array} publicInputs  Serialized public inputs (validated on-chain)
  */
 export async function respondShot(
   publicKey,
   sessionId,
   defender,
   result,
-  proofBlob,
+  publicInputs,
   opts = {}
 ) {
   const contractId = opts.contractId || CONTRACT_ID;
@@ -134,7 +131,7 @@ export async function respondShot(
     toU32(sessionId),
     toAddress(defender),
     toU32(result),
-    toBytes(proofBlob),
+    toBytes(publicInputs),
   ]);
   return signAndSubmit(publicKey, op, opts);
 }
@@ -168,14 +165,14 @@ export async function requestSonar(
  * Respond to a sonar scan with a ZK proof.
  *
  * @param {number} count  Ship cell count in region
- * @param {Uint8Array} proofBlob  Packed UltraHonk proof blob
+ * @param {Uint8Array} publicInputs  Serialized public inputs (validated on-chain)
  */
 export async function respondSonar(
   publicKey,
   sessionId,
   defender,
   count,
-  proofBlob,
+  publicInputs,
   opts = {}
 ) {
   const contractId = opts.contractId || CONTRACT_ID;
@@ -183,7 +180,7 @@ export async function respondSonar(
     toU32(sessionId),
     toAddress(defender),
     toU32(count),
-    toBytes(proofBlob),
+    toBytes(publicInputs),
   ]);
   return signAndSubmit(publicKey, op, opts);
 }
@@ -305,6 +302,7 @@ function parseGameState(scVal) {
       has_pending_sonar: native.has_pending_sonar,
       shot_count: native.shot_count,
       sonar_count: native.sonar_count,
+      last_sonar_result: native.last_sonar_result ?? null,
     };
   } catch {
     // Fallback: try to work with raw native conversion

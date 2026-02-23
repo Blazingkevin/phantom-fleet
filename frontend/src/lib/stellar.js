@@ -1,12 +1,14 @@
 /**
  * stellar.js — Stellar wallet connection + Soroban transaction helpers.
  *
- * Supports Freighter browser extension. Falls back to manual signing
- * for dev/testing scenarios.
+ * Uses Stellar Wallets Kit for multi-wallet support (Freighter, xBull,
+ * Albedo, Lobstr, Hana, WalletConnect, etc.).
  */
 
 import * as StellarSdk from "@stellar/stellar-sdk";
-import freighterApi from "@stellar/freighter-api";
+import { StellarWalletsKit } from "@creit-tech/stellar-wallets-kit/sdk";
+import { SwkAppDarkTheme } from "@creit-tech/stellar-wallets-kit/types";
+import { defaultModules } from "@creit-tech/stellar-wallets-kit/modules/utils";
 
 // ---------------------------------------------------------------------------
 // Config
@@ -33,7 +35,7 @@ export const GAME_HUB_ID =
 let _server = null;
 export function getServer() {
   if (!_server) {
-    _server = new StellarSdk.SorobanRpc.Server(SOROBAN_RPC_URL, {
+    _server = new StellarSdk.rpc.Server(SOROBAN_RPC_URL, {
       allowHttp: SOROBAN_RPC_URL.startsWith("http://"),
     });
   }
@@ -45,32 +47,33 @@ export function getHorizonServer() {
 }
 
 // ---------------------------------------------------------------------------
-// Freighter Wallet
+// Stellar Wallets Kit
 // ---------------------------------------------------------------------------
 
+let _kitInitialized = false;
+
 /**
- * Check whether the Freighter browser extension is available.
+ * Initialize the Stellar Wallets Kit. Safe to call multiple times.
  */
-export async function isFreighterAvailable() {
-  try {
-    const result = await freighterApi.isConnected();
-    return result.isConnected;
-  } catch {
-    return false;
-  }
+export function initWalletsKit() {
+  if (_kitInitialized) return;
+  StellarWalletsKit.init({
+    theme: SwkAppDarkTheme,
+    modules: defaultModules(),
+    network: "TESTNET",
+  });
+  _kitInitialized = true;
 }
 
 /**
- * Connect to Freighter and get the user's public key.
- * Prompts the user for permission if not already granted.
+ * Open the Wallets Kit auth modal and let the user pick a wallet.
+ * Returns the selected wallet address.
  *
- * @returns {{ publicKey: string, networkDetails: object }}
+ * @returns {Promise<{ publicKey: string }>}
  */
 export async function connectWallet() {
-  const { address, error } = await freighterApi.requestAccess();
-  if (error) {
-    throw new Error(`Freighter error: ${error}`);
-  }
+  initWalletsKit();
+  const { address } = await StellarWalletsKit.authModal();
   return { publicKey: address };
 }
 
@@ -79,11 +82,26 @@ export async function connectWallet() {
  */
 export async function getWalletAddress() {
   try {
-    const { address } = await freighterApi.getAddress();
+    initWalletsKit();
+    const { address } = await StellarWalletsKit.getAddress();
     return address || null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Disconnect the current wallet.
+ */
+export async function disconnectWallet() {
+  try {
+    initWalletsKit();
+    await StellarWalletsKit.disconnect();
+  } catch {
+    // ignore
+  }
+  // Reset init flag so next connect re-initialises cleanly
+  _kitInitialized = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,14 +118,15 @@ export async function getWalletAddress() {
  * @returns {{ hash: string, result: any }}
  */
 export async function signAndSubmit(publicKey, operation, opts = {}) {
-  const { onStatus = () => {} } = opts;
+  const { onStatus = () => {}, _retryCount = 0 } = opts;
+  const MAX_RETRIES = 2;
   const server = getServer();
 
   onStatus("simulating");
 
   // Build the transaction
   const account = await server.getAccount(publicKey);
-  const tx = new StellarSdk.TransactionBuilder(account, {
+  let tx = new StellarSdk.TransactionBuilder(account, {
     fee: "10000000", // 1 XLM max fee
     networkPassphrase: NETWORK_PASSPHRASE,
   })
@@ -117,32 +136,120 @@ export async function signAndSubmit(publicKey, operation, opts = {}) {
 
   // Simulate to get resource estimates
   const simResponse = await server.simulateTransaction(tx);
-  if (StellarSdk.SorobanRpc.Api.isSimulationError(simResponse)) {
+  if (StellarSdk.rpc.Api.isSimulationError(simResponse)) {
     const errMsg = simResponse.error || "Transaction simulation failed";
     onStatus("error");
     throw new Error(`Simulation error: ${errMsg}`);
   }
 
+  // Handle restorePreamble — if ledger entries need to be restored first,
+  // we must prepend a restore transaction before the main one.
+  if (StellarSdk.rpc.Api.isSimulationRestore(simResponse)) {
+    console.log("[stellar] Simulation requires ledger entry restoration, preparing restore tx...");
+    const restoreAccount = await server.getAccount(publicKey);
+    const restoreTx = new StellarSdk.TransactionBuilder(restoreAccount, {
+      fee: "10000000",
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .setSorobanData(simResponse.restorePreamble.transactionData.build())
+      .addOperation(StellarSdk.Operation.restoreFootprint({}))
+      .setTimeout(120)
+      .build();
+
+    // Sign and submit restore tx
+    initWalletsKit();
+    const { signedTxXdr: restoreSignedXdr } = await StellarWalletsKit.signTransaction(
+      restoreTx.toXDR(),
+      { networkPassphrase: NETWORK_PASSPHRASE, address: publicKey }
+    );
+    const restoreSigned = StellarSdk.TransactionBuilder.fromXDR(restoreSignedXdr, NETWORK_PASSPHRASE);
+    const restoreResult = await server.sendTransaction(restoreSigned);
+    // Wait for restore to confirm
+    if (restoreResult.status !== "ERROR") {
+      for (let i = 0; i < 30; i++) {
+        await sleep(2000);
+        const r = await server.getTransaction(restoreResult.hash);
+        if (r.status !== "NOT_FOUND") break;
+      }
+    }
+    console.log("[stellar] Restore tx submitted:", restoreResult.hash);
+    // Re-simulate after restore
+    const account2 = await server.getAccount(publicKey);
+    const tx2 = new StellarSdk.TransactionBuilder(account2, {
+      fee: "10000000",
+      networkPassphrase: NETWORK_PASSPHRASE,
+    })
+      .addOperation(operation)
+      .setTimeout(120)
+      .build();
+    const simResponse2 = await server.simulateTransaction(tx2);
+    if (StellarSdk.rpc.Api.isSimulationError(simResponse2)) {
+      throw new Error(`Simulation error after restore: ${simResponse2.error}`);
+    }
+    // Use the new sim response and tx for assembly
+    Object.assign(simResponse, simResponse2);
+    tx = tx2;
+  }
+
+  // Log simulation details for debugging
+  console.log("[stellar] Simulation success. minResourceFee:", simResponse.minResourceFee,
+    "cost:", simResponse.cost);
+
   // Assemble the transaction with simulation results
-  const assembled = StellarSdk.SorobanRpc.assembleTransaction(
-    tx,
-    simResponse
-  ).build();
+  const assembledBuilder = StellarSdk.rpc.assembleTransaction(tx, simResponse);
+
+  // Bump Soroban resource limits to handle ledger-state drift
+  // between simulation and execution. Critical for ZK verifier cross-contract calls.
+  try {
+    // simResponse.transactionData is a SorobanDataBuilder (has .build(), NOT .toXDR())
+    const sorobanData = simResponse.transactionData.build();
+    const resources = sorobanData.resources();
+    const origInstr = resources.instructions();
+    const origRead = resources.diskReadBytes();
+    const origWrite = resources.writeBytes();
+
+    // 50% bump for CPU (ZK pairing is very compute-heavy), 30% for I/O
+    const bumpCpu = (val) => Math.ceil(Number(val || 0) * 1.50);
+    const bumpIo = (val) => Math.ceil(Number(val || 0) * 1.30);
+    resources.instructions(bumpCpu(origInstr));
+    resources.diskReadBytes(bumpIo(origRead));
+    resources.writeBytes(bumpIo(origWrite));
+
+    // Bump the resource fee by 50% to cover the increased CPU
+    const origFee = Number(sorobanData.resourceFee().toString());
+    const newFee = Math.ceil(origFee * 1.50);
+    sorobanData.resourceFee(StellarSdk.xdr.Int64.fromString(String(newFee)));
+
+    assembledBuilder.setSorobanData(sorobanData);
+    console.log(`[stellar] Resource bump: instr ${origInstr}→${resources.instructions()}, read ${origRead}→${resources.diskReadBytes()}, write ${origWrite}→${resources.writeBytes()}, fee ${origFee}→${newFee}`);
+  } catch (e) {
+    console.warn("[stellar] Could not bump resources:", e.message);
+  }
+
+  const assembled = assembledBuilder.build();
+
+  // Log the final transaction details for debugging
+  try {
+    const envV1 = assembled.toEnvelope().v1().tx();
+    const extSwitch = envV1.ext().switch();
+    if (extSwitch === 1) {
+      const sd = envV1.ext().sorobanData();
+      const r = sd.resources();
+      console.log(`[stellar] Final tx: fee=${envV1.fee()}, resourceFee=${sd.resourceFee().toString()}, instr=${r.instructions()}, read=${r.diskReadBytes()}, write=${r.writeBytes()}`);
+    }
+  } catch(e) { /* ignore */ }
 
   onStatus("signing");
 
-  // Sign with Freighter
-  const { signedTxXdr, error: signError } = await freighterApi.signTransaction(
+  // Sign with Stellar Wallets Kit (supports all connected wallets)
+  initWalletsKit();
+  const { signedTxXdr } = await StellarWalletsKit.signTransaction(
     assembled.toXDR(),
     {
       networkPassphrase: NETWORK_PASSPHRASE,
       address: publicKey,
     }
   );
-  if (signError) {
-    onStatus("error");
-    throw new Error(`Signing error: ${signError}`);
-  }
 
   const signedTx = StellarSdk.TransactionBuilder.fromXDR(
     signedTxXdr,
@@ -155,9 +262,29 @@ export async function signAndSubmit(publicKey, operation, opts = {}) {
   const sendResult = await server.sendTransaction(signedTx);
 
   if (sendResult.status === "ERROR") {
+    // Decode the error for better diagnostics
+    const errXdr = sendResult.errorResult?.toXDR("base64") || "";
+    let isBadSeq = false;
+    let errorDetail = errXdr;
+    try {
+      const txResult = StellarSdk.xdr.TransactionResult.fromXDR(errXdr, "base64");
+      const code = txResult.result().switch();
+      isBadSeq = code.value === -5; // txBadSeq
+      errorDetail = `${code.name} (${code.value}), feeCharged=${txResult.feeCharged().toString()}`;
+      console.error("[stellar] Transaction rejected:", errorDetail);
+    } catch (decodeErr) {
+      console.error("[stellar] Transaction rejected (could not decode):", errXdr);
+    }
+
+    if (isBadSeq && _retryCount < MAX_RETRIES) {
+      console.warn(`[stellar] txBadSeq — retrying (${_retryCount + 1}/${MAX_RETRIES}) after delay...`);
+      await sleep(3000);
+      return signAndSubmit(publicKey, operation, { ...opts, _retryCount: _retryCount + 1 });
+    }
+
     onStatus("error");
     throw new Error(
-      `Submission error: ${sendResult.errorResult?.toXDR("base64") || "unknown"}`
+      `Submission error${isBadSeq ? " (bad sequence number — try again)" : ""}: ${errXdr}`
     );
   }
 
@@ -218,7 +345,7 @@ export async function callReadOnly(contractId, method, args = []) {
     .build();
 
   const sim = await server.simulateTransaction(tx);
-  if (StellarSdk.SorobanRpc.Api.isSimulationError(sim)) {
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`Read-only call failed: ${sim.error}`);
   }
   return sim.result?.retval;

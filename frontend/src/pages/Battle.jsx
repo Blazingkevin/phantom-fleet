@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useWallet } from "@/hooks/useWallet";
 import { useGame } from "@/hooks/useGame";
 import { getPendingShot, getPendingSonar } from "@/lib/contract";
@@ -74,6 +74,51 @@ export default function Battle() {
   const [gameOver, setGameOver] = useState(false);
   const [winner, setWinner] = useState(null);
   const [pendingAction, setPendingAction] = useState(false);
+  const [sonarStartCell, setSonarStartCell] = useState(null);
+  const [sonarEndCell, setSonarEndCell] = useState(null);
+  const autoRespondLockRef = useRef(false);
+  const shotLogInitialized = useRef(false);
+
+  // ---------------------------------------------------------------------------
+  // Persist shot log to localStorage so it survives page refreshes
+  // ---------------------------------------------------------------------------
+  const shotLogKey = sessionId && publicKey ? `pf_shotlog_${sessionId}_${publicKey}` : null;
+
+  // Load shot log from localStorage on mount
+  useEffect(() => {
+    if (!shotLogKey || shotLogInitialized.current) return;
+    try {
+      const saved = localStorage.getItem(shotLogKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setShotLog(parsed);
+          // Rebuild tracking board from saved shot log
+          const board = createTrackingBoard();
+          parsed.forEach((shot) => {
+            if (shot.player === publicKey && shot.x < 8 && shot.y < 8) {
+              if (shot.result === "hit") board[shot.y][shot.x] = "hit";
+              else if (shot.result === "miss") board[shot.y][shot.x] = "miss";
+            }
+          });
+          setTrackingBoard(board);
+        }
+      }
+    } catch (e) {
+      console.warn("[Battle] Failed to load shot log from localStorage:", e);
+    }
+    shotLogInitialized.current = true;
+  }, [shotLogKey, publicKey]);
+
+  // Save shot log to localStorage whenever it changes
+  useEffect(() => {
+    if (!shotLogKey || !shotLogInitialized.current) return;
+    try {
+      localStorage.setItem(shotLogKey, JSON.stringify(shotLog));
+    } catch (e) {
+      console.warn("[Battle] Failed to save shot log:", e);
+    }
+  }, [shotLog, shotLogKey]);
 
   const {
     sonarActive,
@@ -112,22 +157,20 @@ export default function Battle() {
   }, [gameState, isPlayer1, isPlayer2, publicKey]);
 
   // Auto-respond to pending shots (opponent fired, we need to prove hit/miss)
+  // NOTE: fire_shot does NOT change current_turn. After fire_shot,
+  // current_turn is still the attacker and has_pending_shot is true.
+  // The DEFENDER (non-attacker) must respond. Since current_turn stays
+  // on the attacker, the defender is the one where isMyTurn is FALSE.
   useEffect(() => {
-    if (!gameState || !localBoard || pendingAction) return;
+    if (!gameState || !localBoard || pendingAction || autoRespondLockRef.current) return;
 
-    if (gameState.has_pending_shot && !isMyTurn) {
-      // The opponent fired at us, we need to respond
-      // In the contract, when there's a pending shot, it's the defender's turn
-      // to respond. If isMyTurn is false when pending shot exists, we are the defender.
-    }
-
-    // Actually: when has_pending_shot is true and current_turn === our address,
-    // that means WE need to respond to the shot.
-    if (gameState.has_pending_shot && isMyTurn && localBoard) {
+    // When there's a pending shot, the defender (NOT the current_turn holder) must respond
+    if (gameState.has_pending_shot && !isMyTurn && localBoard) {
       handleAutoRespondShot();
     }
 
-    if (gameState.has_pending_sonar && isMyTurn && localBoard) {
+    // Same logic for pending sonar
+    if (gameState.has_pending_sonar && !isMyTurn && localBoard) {
       handleAutoRespondSonar();
     }
   }, [gameState?.has_pending_shot, gameState?.has_pending_sonar, isMyTurn, localBoard]);
@@ -139,12 +182,17 @@ export default function Battle() {
 
   /**
    * Auto-respond to an incoming shot with a ZK hit/miss proof.
+   * Uses a ref lock to prevent concurrent executions from React effect re-runs.
    */
   const handleAutoRespondShot = async () => {
-    if (pendingAction) return;
+    if (pendingAction || autoRespondLockRef.current) return;
+    autoRespondLockRef.current = true;
     setPendingAction(true);
 
     try {
+      // Brief delay to ensure fire_shot tx is fully finalized on-chain
+      await new Promise((r) => setTimeout(r, 3000));
+
       toast.info("Incoming shot detected! Generating ZK proof...");
       const shot = await getPendingShot(Number(sessionId));
       if (shot) {
@@ -156,13 +204,14 @@ export default function Battle() {
           toast.success(`Responded to shot at (${shot.x}, ${shot.y}): ${hitOrMiss === "hit" ? "Hit!" : "Miss"}`);
         }
       } else {
-        toast.error("No pending shot found on contract");
+        console.warn("[Battle] getPendingShot returned null — shot may not be finalized yet");
       }
     } catch (err) {
       console.error("Auto-respond shot failed:", err);
       toast.error("Failed to respond to shot: " + err.message);
     } finally {
       setPendingAction(false);
+      autoRespondLockRef.current = false;
     }
   };
 
@@ -170,10 +219,12 @@ export default function Battle() {
    * Auto-respond to an incoming sonar scan with a ZK proof.
    */
   const handleAutoRespondSonar = async () => {
-    if (pendingAction) return;
+    if (pendingAction || autoRespondLockRef.current) return;
+    autoRespondLockRef.current = true;
     setPendingAction(true);
 
     try {
+      await new Promise((r) => setTimeout(r, 3000));
       toast.info("Incoming sonar scan! Generating ZK proof...");
       const sonar = await getPendingSonar(Number(sessionId));
       if (sonar) {
@@ -188,6 +239,7 @@ export default function Battle() {
       toast.error("Failed to respond to sonar: " + err.message);
     } finally {
       setPendingAction(false);
+      autoRespondLockRef.current = false;
     }
   };
 
@@ -198,11 +250,16 @@ export default function Battle() {
     if (!isMyTurn || gameOver || actionMode !== "fire" || pendingAction) return;
     if (trackingBoard[y][x] !== "water") return;
 
+    // Capture opponent's hit count BEFORE firing so we can detect hit vs miss later
+    const hitsBeforeFire = isPlayer1
+      ? (gameState?.player2_hits_taken || 0)
+      : (gameState?.player1_hits_taken || 0);
+
     setPendingAction(true);
     try {
       const result = await fireShotAction(x, y);
       if (result) {
-        addShotToLog("me", x, y, "pending", getTxLink(result));
+        addShotToLog("me", x, y, "pending", getTxLink(result), undefined, hitsBeforeFire);
         toast.success(`Shot fired at (${x}, ${y})! Waiting for opponent to respond...`);
       }
     } catch (err) {
@@ -227,6 +284,7 @@ export default function Battle() {
         toast.success("Sonar scan requested! Waiting for opponent to respond...");
       }
       deactivateSonar();
+      clearSonarSelection();
     } catch (err) {
       console.error("Sonar scan failed:", err);
       toast.error("Failed to request sonar: " + err.message);
@@ -235,20 +293,179 @@ export default function Battle() {
     }
   };
 
+  /**
+   * Sonar cell selection: two clicks define a rectangular region (max 3×3).
+   * First click sets the start corner; second click sets the end corner,
+   * clamped so the region is at most 3 cells wide and tall.
+   */
+  const clearSonarSelection = useCallback(() => {
+    setSonarStartCell(null);
+    setSonarEndCell(null);
+  }, []);
+
+  const handleSonarCellClick = useCallback((x, y) => {
+    if (!isMyTurn || gameOver || pendingAction) return;
+    if (!sonarStartCell) {
+      // First click — set start corner
+      setSonarStartCell({ x, y });
+      setSonarEndCell(null);
+    } else {
+      // Second click — set end corner, clamped to 3×3
+      const x1 = Math.min(sonarStartCell.x, x);
+      const y1 = Math.min(sonarStartCell.y, y);
+      let x2 = Math.max(sonarStartCell.x, x);
+      let y2 = Math.max(sonarStartCell.y, y);
+      // Clamp to 3×3
+      if (x2 - x1 > 2) x2 = x1 + 2;
+      if (y2 - y1 > 2) y2 = y1 + 2;
+      // Ensure within board bounds
+      if (x2 > 7) { x2 = 7; }
+      if (y2 > 7) { y2 = 7; }
+      setSonarStartCell({ x: x1, y: y1 });
+      setSonarEndCell({ x: x2, y: y2 });
+    }
+  }, [isMyTurn, gameOver, pendingAction, sonarStartCell]);
+
   // Update local tracking board when shots are resolved
   const updateTrackingForIncoming = (x, y, result) => {
     // This is for when opponent fires at OUR board — we don't update tracking
     // (tracking is for what WE see of opponent's board)
   };
 
-  // Update tracking after opponent responds to our shot
-  useEffect(() => {
-    // Poll for shot responses — when has_pending_shot goes from true to false,
-    // the opponent responded. We'd need the result from contract events.
-    // For simplicity, we rely on the contract state polling.
-  }, [gameState]);
+  // Track previous game state to detect transitions
+  const prevGameStateRef = useRef(null);
 
-  const addShotToLog = (who, x, y, result, txLink, sonarCount) => {
+  // Resolve pending shots/sonars on the ATTACKER's side when the defender responds.
+  // Detect has_pending_shot going from true→false and determine hit/miss from hit counts.
+  useEffect(() => {
+    if (!gameState) return;
+    const prev = prevGameStateRef.current;
+    prevGameStateRef.current = gameState;
+
+    // On first load after refresh: resolve any stale "pending" entries.
+    // If the contract says no pending shot but our log has a "pending", the
+    // opponent already responded while we were away. We can't determine
+    // hit vs miss without the previous state, so we infer from the contract's
+    // hit counts vs how many resolved hits we already have in the log.
+    if (!prev) {
+      setShotLog((prevLog) => {
+        const hasPending = prevLog.some(
+          (s) => s.player === publicKey && (s.result === "pending" || s.result === "sonar-pending")
+        );
+        if (!hasPending) return prevLog;
+
+        const updated = [...prevLog];
+        // Count how many of our shots are already resolved as "hit"
+        const resolvedHits = updated.filter(
+          (s) => s.player === publicKey && s.result === "hit"
+        ).length;
+        // My total hits scored from contract
+        const contractHits = isPlayer1
+          ? (gameState.player2_hits_taken || 0)
+          : (gameState.player1_hits_taken || 0);
+
+        // Resolve stale pending shots
+        if (!gameState.has_pending_shot) {
+          for (let i = updated.length - 1; i >= 0; i--) {
+            if (updated[i].result === "pending" && updated[i].player === publicKey) {
+              // Use hitsAtFire snapshot if available, else fall back to counting resolved hits
+              const hitsBeforeFire = updated[i].hitsAtFire;
+              const wasHit = hitsBeforeFire != null
+                ? contractHits > hitsBeforeFire
+                : contractHits > resolvedHits;
+              updated[i] = { ...updated[i], result: wasHit ? "hit" : "miss" };
+              const { x, y } = updated[i];
+              setTrackingBoard((board) => {
+                const newBoard = board.map((row) => [...row]);
+                if (y < 8 && x < 8) newBoard[y][x] = wasHit ? "hit" : "miss";
+                return newBoard;
+              });
+              break;
+            }
+          }
+        }
+
+        // Resolve stale pending sonars
+        if (!gameState.has_pending_sonar) {
+          for (let i = updated.length - 1; i >= 0; i--) {
+            if (updated[i].result === "sonar-pending" && updated[i].player === publicKey) {
+              const sonarCount = gameState.last_sonar_result ?? updated[i].sonar_count;
+              updated[i] = { ...updated[i], result: "sonar", sonar_count: sonarCount };
+              break;
+            }
+          }
+        }
+
+        return updated;
+      });
+      return;
+    }
+
+    // --- Resolve pending SHOT ---
+    // has_pending_shot was true, now false → defender responded
+    if (prev.has_pending_shot && !gameState.has_pending_shot) {
+      // Determine hit vs miss using the hitsAtFire snapshot stored in the log entry
+      const curOpponentHits = isPlayer1
+        ? (gameState.player2_hits_taken || 0)
+        : (gameState.player1_hits_taken || 0);
+      const prevOpponentHits = isPlayer1
+        ? (prev.player2_hits_taken || 0)
+        : (prev.player1_hits_taken || 0);
+      // Fallback: if hitsAtFire isn't stored, use prev state diff
+      const hitCountIncreased = curOpponentHits > prevOpponentHits;
+
+      // Update the last "pending" entry in the shot log
+      let resolvedAsHit = hitCountIncreased; // default for toast
+      setShotLog((prevLog) => {
+        const updated = [...prevLog];
+        // Find the last entry with result="pending" from "me"
+        for (let i = updated.length - 1; i >= 0; i--) {
+          if (updated[i].result === "pending" && updated[i].player === publicKey) {
+            // Compare current hit count to snapshot taken when shot was fired
+            const hitsBeforeFire = updated[i].hitsAtFire;
+            const wasHit = hitsBeforeFire != null
+              ? curOpponentHits > hitsBeforeFire
+              : hitCountIncreased;
+            resolvedAsHit = wasHit;
+            updated[i] = { ...updated[i], result: wasHit ? "hit" : "miss" };
+            // Update tracking board
+            const { x, y } = updated[i];
+            setTrackingBoard((board) => {
+              const newBoard = board.map((row) => [...row]);
+              if (y < 8 && x < 8) {
+                newBoard[y][x] = wasHit ? "hit" : "miss";
+              }
+              return newBoard;
+            });
+            break;
+          }
+        }
+        return updated;
+      });
+
+      const resolvedMsg = resolvedAsHit ? "Hit! 💥" : "Miss 🌊";
+      toast.info(`Opponent responded: ${resolvedMsg}`);
+    }
+
+    // --- Resolve pending SONAR ---
+    if (prev.has_pending_sonar && !gameState.has_pending_sonar) {
+      // Sonar resolved — update the log entry with the count from contract state
+      const sonarCount = gameState.last_sonar_result ?? null;
+      setShotLog((prevLog) => {
+        const updated = [...prevLog];
+        for (let i = updated.length - 1; i >= 0; i--) {
+          if (updated[i].result === "sonar-pending" && updated[i].player === publicKey) {
+            updated[i] = { ...updated[i], result: "sonar", sonar_count: sonarCount };
+            break;
+          }
+        }
+        return updated;
+      });
+      toast.info(`Sonar scan result: ${sonarCount != null ? sonarCount + " ship cells detected" : "received!"}`);
+    }
+  }, [gameState, isPlayer1, isPlayer2, publicKey]);
+
+  const addShotToLog = (who, x, y, result, txLink, sonarCount, hitsAtFire) => {
     setShotLog((prev) => [
       ...prev,
       {
@@ -259,6 +476,7 @@ export default function Battle() {
         result,
         proof_tx: txLink,
         sonar_count: sonarCount,
+        hitsAtFire, // opponent's hit count when this shot was fired (for resolving pending)
       },
     ]);
   };
@@ -464,17 +682,36 @@ export default function Battle() {
               title="Enemy Waters"
               subtitle={
                 isMyTurn && !pendingAction
-                  ? "Click to fire"
+                  ? actionMode === "sonar"
+                    ? sonarStartCell
+                      ? "Click second cell to complete region"
+                      : "Click first cell to start sonar region"
+                    : "Click to fire"
                   : pendingAction
                   ? "Processing..."
                   : "Waiting for opponent"
               }
               board={trackingBoard}
-              isSelectable={isMyTurn && actionMode === "fire" && !pendingAction}
-              sonarRegion={activeSonarRegion}
+              isSelectable={isMyTurn && (actionMode === "fire" || actionMode === "sonar") && !pendingAction}
+              sonarRegion={
+                sonarStartCell && sonarEndCell
+                  ? {
+                      x1: Math.min(sonarStartCell.x, sonarEndCell.x),
+                      y1: Math.min(sonarStartCell.y, sonarEndCell.y),
+                      x2: Math.max(sonarStartCell.x, sonarEndCell.x),
+                      y2: Math.max(sonarStartCell.y, sonarEndCell.y),
+                    }
+                  : sonarStartCell
+                  ? { x1: sonarStartCell.x, y1: sonarStartCell.y, x2: sonarStartCell.x, y2: sonarStartCell.y }
+                  : activeSonarRegion
+              }
               onCellClick={
-                isMyTurn && actionMode === "fire" && !pendingAction
-                  ? handleFireShot
+                isMyTurn && !pendingAction
+                  ? actionMode === "fire"
+                    ? handleFireShot
+                    : actionMode === "sonar"
+                    ? handleSonarCellClick
+                    : () => {}
                   : () => {}
               }
               onCellHover={(x, y) =>
@@ -484,7 +721,7 @@ export default function Battle() {
               onDragOver={() => {}}
               onDrop={() => {}}
               hoverCell={
-                isMyTurn && actionMode === "fire" && !pendingAction
+                isMyTurn && (actionMode === "fire" || actionMode === "sonar") && !pendingAction
                   ? hoverCell
                   : null
               }
@@ -497,6 +734,7 @@ export default function Battle() {
                 onClick={() => {
                   setActionMode("fire");
                   deactivateSonar();
+                  clearSonarSelection();
                 }}
                 className={`flex-1 h-10 text-xs font-medium ${
                   actionMode === "fire"
@@ -533,6 +771,9 @@ export default function Battle() {
               onScan={handleSonarScan}
               onCancel={deactivateSonar}
               sonarResult={sonarResult}
+              startCell={sonarStartCell}
+              endCell={sonarEndCell}
+              onClearSelection={clearSonarSelection}
             />
 
             {/* ZK tooltip */}

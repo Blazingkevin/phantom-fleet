@@ -21,9 +21,12 @@ const POLL_INTERVAL = 4000; // 4 seconds
 
 /**
  * @param {number|string} sessionId
+ * @param {object} [options]
+ * @param {string} [options.opponentAddress]  The opponent's Stellar address (for start_game)
  */
-export function useGame(sessionId) {
+export function useGame(sessionId, options = {}) {
   const { publicKey, connected } = useWallet();
+  const { opponentAddress } = options;
   const queryClient = useQueryClient();
   const [proofStatus, setProofStatus] = useState(null); // { type, progress, status }
   const [localBoard, setLocalBoard] = useState(null);
@@ -110,7 +113,7 @@ export function useGame(sessionId) {
 
         // Generate proof
         setProofStatus({ type: "board_validity", progress: 20, status: "proving" });
-        const { proof } = await zk.generateBoardValidityProof(
+        const { proof, publicInputs } = await zk.generateBoardValidityProof(
           flatBoard,
           salt,
           boardHash,
@@ -139,14 +142,45 @@ export function useGame(sessionId) {
         setProofStatus({ type: "board_validity", progress: 85, status: "submitting" });
 
         if (isOnChain) {
+          // Ensure on-chain game exists; call start_game if needed
+          const existingGame = await contract.getGame(Number(sessionId));
+          console.log("[useGame] getGame result:", existingGame);
+          if (!existingGame) {
+            setProofStatus({ type: "board_validity", progress: 86, status: "creating game on-chain" });
+            // Read local session to get both player addresses
+            const LOCAL_SESSIONS_KEY = "pf_lobby_sessions";
+            let localSessions = [];
+            try {
+              localSessions = JSON.parse(localStorage.getItem(LOCAL_SESSIONS_KEY) || "[]");
+            } catch {}
+            const localSession = localSessions.find((s) => String(s.session_id) === String(sessionId));
+            const p1 = localSession?.player1 || publicKey;
+            // Use opponentAddress (from URL/UI), or local session player2
+            const p2 = opponentAddress
+              || localSession?.player2
+              || null;
+            if (!p2 || p1 === p2) {
+              throw new Error(
+                "Opponent address required. Enter your opponent's Stellar address (G...) " +
+                "in the field below the grid before committing."
+              );
+            }
+            console.log("[useGame] start_game players:", { p1, p2 });
+            console.log("[useGame] Calling start_game:", { sessionId, p1, p2 });
+            await contract.startGame(publicKey, Number(sessionId), p1, p2, 0, 0);
+            console.log("[useGame] start_game confirmed, waiting for RPC sync...");
+            // Wait for RPC to update sequence number and ledger state after start_game tx
+            await new Promise((r) => setTimeout(r, 4000));
+          }
+
           const hashBytes = zk.hashToBytes32(boardHash);
-          const proofBlob = zk.packProofBlob(proof);
+          console.log("[useGame] Calling commit_board:", { sessionId, boardHash });
+          // Board validity proof verified locally (browser); only hash committed on-chain
           const result = await contract.commitBoard(
             publicKey,
             Number(sessionId),
             publicKey,
-            hashBytes,
-            proofBlob
+            hashBytes
           );
           setProofStatus({
             type: "board_validity",
@@ -194,7 +228,7 @@ export function useGame(sessionId) {
         throw err;
       }
     },
-    [publicKey, sessionId, isOnChain, isPlayer1, queryClient]
+    [publicKey, sessionId, isOnChain, isPlayer1, opponentAddress, queryClient]
   );
 
   /**
@@ -259,7 +293,7 @@ export function useGame(sessionId) {
         const { flatBoard, salt, boardHash } = localBoard;
         const result = zk.checkShot(flatBoard, shotX, shotY);
 
-        const { proof } = await zk.generateHitMissProof(
+        const { proof, publicInputs } = await zk.generateHitMissProof(
           flatBoard,
           salt,
           boardHash,
@@ -277,13 +311,12 @@ export function useGame(sessionId) {
         setProofStatus({ type: "hit_miss", progress: 85, status: "submitting" });
 
         if (isOnChain) {
-          const proofBlob = zk.packProofBlob(proof);
           const txResult = await contract.respondShot(
             publicKey,
             Number(sessionId),
             publicKey,
             result,
-            proofBlob
+            publicInputs
           );
           setProofStatus({
             type: "hit_miss",
@@ -372,7 +405,7 @@ export function useGame(sessionId) {
         const { flatBoard, salt, boardHash } = localBoard;
         const count = zk.countShipsInRegion(flatBoard, x1, y1, x2, y2);
 
-        const { proof } = await zk.generateSonarProof(
+        const { proof, publicInputs } = await zk.generateSonarProof(
           flatBoard,
           salt,
           boardHash,
@@ -389,13 +422,12 @@ export function useGame(sessionId) {
         setProofStatus({ type: "sonar", progress: 85, status: "submitting" });
 
         if (isOnChain) {
-          const proofBlob = zk.packProofBlob(proof);
           const txResult = await contract.respondSonar(
             publicKey,
             Number(sessionId),
             publicKey,
             count,
-            proofBlob
+            publicInputs
           );
           setProofStatus({
             type: "sonar",
